@@ -65,6 +65,7 @@ struct pwm_fan_ctx {
 	struct thermal_cooling_device *cdev;
 	struct notifier_block thermal_nb;
 	struct thermal_trips *thermal_trips;
+	u32 trip_hysteresis;
 	bool thermal_notifier_is_ok;
 
 	struct hwmon_chip_info info;
@@ -525,7 +526,11 @@ static int pwm_fan_temp_to_state(struct pwm_fan_ctx *ctx, int temp)
 	int i, state = 0;
 
 	for (i = 0; trips[i].state != INT_MAX; i++) {
-		if (temp >= trips[i].temp)
+		s64 threshold = trips[i].temp;
+
+		if (trips[i].state <= ctx->pwm_fan_state)
+			threshold -= ctx->trip_hysteresis;
+		if (temp >= threshold)
 			state = trips[i].state;
 	}
 
@@ -564,6 +569,8 @@ static int pwm_fan_register_thermal_notifier(struct device *dev,
 				      &ctx->thermal_trips))
 		return -EINVAL;
 
+	device_property_read_u32(dev, "rockchip,temp-hysteresis-millicelsius",
+				 &ctx->trip_hysteresis);
 	ctx->thermal_nb.notifier_call = pwm_fan_thermal_notifier_call;
 
 	return rockchip_system_monitor_register_notifier(&ctx->thermal_nb);

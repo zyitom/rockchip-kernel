@@ -20,6 +20,20 @@ properties:
     items:
       maximum: 255
 
+  rockchip,temp-trips:
+    description: Pairs of rising temperature in millicelsius and cooling state
+      for the Rockchip system monitor.
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    items:
+      items:
+        - description: Rising temperature in millicelsius.
+        - description: Index in cooling-levels.
+
+  rockchip,temp-hysteresis-millicelsius:
+    description: Temperature drop below each rising threshold required to
+      release its cooling state when using the Rockchip system monitor.
+    default: 0
+
   fan-supply:
     description: Phandle to the regulator that provides power to the fan.
 
@@ -49,6 +63,9 @@ properties:
 required:
   - compatible
   - pwms
+
+dependencies:
+  rockchip,temp-hysteresis-millicelsius: ["rockchip,temp-trips"]
 
 additionalProperties: false
 

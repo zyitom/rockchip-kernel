@@ -31,6 +31,11 @@
 	pwms = <&pwm5 0 25000 0>;
 };
 
+&fan {
+	rockchip,temp-trips = <55000 1>, <60000 2>, <65000 3>, <70000 4>;
+	rockchip,temp-hysteresis-millicelsius = <5000>;
+};
+
 &fiq_debugger {
 	rockchip,baudrate = <115200>;
 };
