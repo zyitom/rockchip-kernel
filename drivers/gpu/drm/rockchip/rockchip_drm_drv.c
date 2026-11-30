@@ -2896,6 +2896,7 @@ err_kms_helper_poll_fini:
 err_unbind_all:
 	component_unbind_all(dev, drm_dev);
 err_free:
+	dev_set_drvdata(dev, NULL);
 	drm_dev_put(drm_dev);
 	return ret;
 }
@@ -2916,6 +2917,7 @@ static void rockchip_drm_unbind(struct device *dev)
 	component_unbind_all(dev, drm_dev);
 	rockchip_iommu_cleanup(drm_dev);
 
+	dev_set_drvdata(dev, NULL);
 	drm_dev_put(drm_dev);
 }
 
