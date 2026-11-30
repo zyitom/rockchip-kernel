@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/dts-v1/;
+
+#include "rk3588s-orangepi-5.dts"
+#include "rk3588-panthor-shared-rail.dtsi"
+
+/ {
+	reserved-memory {
+		/* The SD boot chain loads Rockchip BL32 here. */
+		optee@8400000 {
+			reg = <0x0 0x08400000 0x0 0x01000000>;
+			no-map;
+		};
+	};
+};
