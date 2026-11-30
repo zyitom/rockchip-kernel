@@ -241,3 +241,31 @@
 &spdif_tx2 {
 	status = "okay";
 };
+
+/ {
+	hdmi-in-sound {
+		compatible = "rockchip,hdmi";
+		rockchip,card-name = "rockchip-hdmiin";
+		rockchip,format = "i2s";
+		rockchip,mclk-fs = <128>;
+		rockchip,bitclock-master = <&hdmirx_ctrler>;
+		rockchip,frame-master = <&hdmirx_ctrler>;
+		rockchip,cpu = <&i2s7_8ch>;
+		rockchip,codec = <&hdmirx_ctrler 0>;
+		rockchip,jack-det;
+	};
+};
+
+/* J19 on EBF410149V2R2: mode 1 DDC/HPD, inverted cable detect at Q30. */
+&hdmirx_ctrler {
+	#sound-dai-cells = <1>;
+	hdmirx-det-gpios = <&gpio1 RK_PD5 GPIO_ACTIVE_LOW>;
+	hpd-trigger-level = <1>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&hdmim1_rx &hdmirx_det>;
+	status = "okay";
+};
+
+&i2s7_8ch {
+	status = "okay";
+};
