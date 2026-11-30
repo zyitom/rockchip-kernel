@@ -11,6 +11,14 @@
 / {
 	model = "Embedfire LubanCat-5 V2";
 	compatible = "embedfire,rk3588-lubancat-5-v2", "rockchip,rk3588";
+
+	reserved-memory {
+		/* Rockchip BL32 uses 2 MiB for TEEOS, 12 MiB for TA and 2 MiB for SHM. */
+		optee@8400000 {
+			reg = <0x0 0x08400000 0x0 0x01000000>;
+			no-map;
+		};
+	};
 };
 
 &backlight_dsi0 {
