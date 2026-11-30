@@ -80,3 +80,164 @@
 		};
 	};
 };
+
+/ {
+	/* The GPU and SRAM share DCDC_REG1 on this board. */
+	desktop_gpu_opps: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-300000000 {
+			opp-hz = /bits/ 64 <300000000>;
+			opp-microvolt = <675000 675000 850000>;
+		};
+		opp-400000000 {
+			opp-hz = /bits/ 64 <400000000>;
+			opp-microvolt = <675000 675000 850000>;
+		};
+		opp-500000000 {
+			opp-hz = /bits/ 64 <500000000>;
+			opp-microvolt = <675000 675000 850000>;
+		};
+		opp-600000000 {
+			opp-hz = /bits/ 64 <600000000>;
+			opp-microvolt = <675000 675000 850000>;
+		};
+		opp-700000000 {
+			opp-hz = /bits/ 64 <700000000>;
+			opp-microvolt = <700000 700000 850000>;
+		};
+		opp-800000000 {
+			opp-hz = /bits/ 64 <800000000>;
+			opp-microvolt = <750000 750000 850000>;
+		};
+		opp-900000000 {
+			opp-hz = /bits/ 64 <900000000>;
+			opp-microvolt = <800000 800000 850000>;
+		};
+		opp-1000000000 {
+			opp-hz = /bits/ 64 <1000000000>;
+			opp-microvolt = <850000 850000 850000>;
+		};
+	};
+
+	hdmi0-sound {
+		compatible = "rockchip,hdmi";
+		rockchip,card-name = "rockchip-hdmi0";
+		rockchip,mclk-fs = <128>;
+		rockchip,cpu = <&i2s5_8ch>;
+		rockchip,codec = <&hdmi0>;
+		rockchip,jack-det;
+	};
+
+	hdmi1-sound {
+		compatible = "rockchip,hdmi";
+		rockchip,card-name = "rockchip-hdmi1";
+		rockchip,mclk-fs = <128>;
+		rockchip,cpu = <&i2s6_8ch>;
+		rockchip,codec = <&hdmi1>;
+		rockchip,jack-det;
+	};
+
+	dp0-sound {
+		compatible = "rockchip,hdmi";
+		rockchip,card-name = "rockchip-dp0";
+		rockchip,mclk-fs = <512>;
+		rockchip,cpu = <&spdif_tx2>;
+		rockchip,codec = <&dp0 1>;
+		rockchip,jack-det;
+	};
+};
+
+&gpu {
+	compatible = "rockchip,rk3588-mali", "arm,mali-valhall-csf";
+	interrupt-names = "gpu", "mmu", "job";
+	clocks = <&cru CLK_GPU>, <&cru CLK_GPU_COREGROUP>, <&cru CLK_GPU_STACKS>;
+	clock-names = "core", "coregroup", "stacks";
+	sram-supply = <&vdd_gpu_mem_s0>;
+	operating-points-v2 = <&desktop_gpu_opps>;
+};
+
+&hdmi0 {
+	enable-gpios = <&gpio1 RK_PC4 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};
+
+&route_hdmi0 {
+	connect = <&vp0_out_hdmi0>;
+	status = "okay";
+};
+
+&hdmi0_in_vp0 {
+	status = "okay";
+};
+
+&hdmi0_in_vp1 {
+	status = "disabled";
+};
+
+&hdmi0_in_vp2 {
+	status = "disabled";
+};
+
+&i2s5_8ch {
+	status = "okay";
+};
+
+&hdptxphy0 {
+	status = "okay";
+};
+
+&hdmi1 {
+	enable-gpios = <&gpio1 RK_PC6 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+};
+
+&route_hdmi1 {
+	connect = <&vp2_out_hdmi1>;
+	status = "okay";
+};
+
+&hdmi1_in_vp0 {
+	status = "disabled";
+};
+
+&hdmi1_in_vp1 {
+	status = "disabled";
+};
+
+&hdmi1_in_vp2 {
+	status = "okay";
+};
+
+&i2s6_8ch {
+	status = "okay";
+};
+
+&hdptxphy1 {
+	status = "okay";
+};
+
+&dp0 {
+	status = "okay";
+};
+
+&route_dp0 {
+	connect = <&vp1_out_dp0>;
+	status = "okay";
+};
+
+&dp0_in_vp0 {
+	status = "disabled";
+};
+
+&dp0_in_vp1 {
+	status = "okay";
+};
+
+&dp0_in_vp2 {
+	status = "disabled";
+};
+
+&spdif_tx2 {
+	status = "okay";
+};
