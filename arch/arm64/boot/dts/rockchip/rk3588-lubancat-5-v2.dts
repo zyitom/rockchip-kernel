@@ -23,6 +23,10 @@
 	pwms = <&pwm5 0 25000 0>;
 };
 
+&fiq_debugger {
+	rockchip,baudrate = <115200>;
+};
+
 &pwm0 {
 	status = "disabled";
 };

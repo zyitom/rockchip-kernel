@@ -342,6 +342,10 @@
 	status = "okay";
 };
 
+&fiq_debugger {
+	rockchip,baudrate = <115200>;
+};
+
 &gpu {
 	mali-supply = <&vdd_gpu_s0>;
 	mem-supply = <&vdd_gpu_mem_s0>;
