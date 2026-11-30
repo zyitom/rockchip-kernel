@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 
 MPP_GIT_REVISION := \
-	$(shell git log -1 --no-decorate --date=short \
-	--pretty=format:"%h author: %<|(30)%an %cd %s" -- $(src) || \
+	$(shell git -C "$(src)" log -1 --no-decorate --date=short \
+	--pretty=format:"%h author: %<|(30)%an %cd %s" -- . || \
 	echo -n "unknown mpp version for missing VCS info")
 
 MPP_REVISION_0 := $(subst \,\\\,$(MPP_GIT_REVISION))
