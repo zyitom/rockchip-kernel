@@ -1478,10 +1478,13 @@ static int rga_drv_probe(struct platform_device *pdev)
 	if (scheduler->core == RGA3_SCHEDULER_CORE0 ||
 	    scheduler->core == RGA3_SCHEDULER_CORE1) {
 		scheduler->data = &rga3_data;
+		if (!strcmp(scheduler->version.str, "3.0.76831"))
+			rga_hw_set_issue_mask(scheduler, RGA_HW_ISSUE_NV12_UPSCALE_EDGES);
 	} else if (scheduler->core == RGA2_SCHEDULER_CORE0 ||
 		   scheduler->core == RGA2_SCHEDULER_CORE1) {
 		if (!strcmp(scheduler->version.str, "3.2.63318")) {
 			scheduler->data = &rga2e_data;
+			rga_hw_set_issue_mask(scheduler, RGA_HW_ISSUE_LINEAR_DOWNSCALE_TIMEOUT);
 			rga_hw_set_issue_mask(scheduler, RGA_HW_ISSUE_DIS_AUTO_RST);
 		} else if (!strcmp(scheduler->version.str, "3.3.87975")) {
 			scheduler->data = &rga2e_1106_data;

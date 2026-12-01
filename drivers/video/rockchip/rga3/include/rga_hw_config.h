@@ -29,6 +29,8 @@ enum rga_hw_support_format_index {
 enum rga_hw_issue {
 	RGA_HW_ISSUE_DIS_AUTO_RST,
 	RGA_HW_ISSUE_NO_NEED_AUTO_RST,
+	RGA_HW_ISSUE_LINEAR_DOWNSCALE_TIMEOUT,
+	RGA_HW_ISSUE_NV12_UPSCALE_EDGES,
 };
 
 struct rga_win_data {
