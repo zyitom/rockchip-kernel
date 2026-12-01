@@ -512,9 +512,12 @@ static int rga_task_assign(struct rga_job *job, struct rga_req *rga_base,
 
 		/* Prefer another eligible core for raster NV12 enlargement.
 		 * RK3588 RGA3 v3.0.76831 can vary the edge pixels between runs.
+		 * librga also uses rotation mode 1 with an identity transform for scaling.
 		 */
 		if (rga_hw_has_issue(scheduler, RGA_HW_ISSUE_NV12_UPSCALE_EDGES) &&
-		    rga_base->render_mode == BITBLT_MODE && !rga_base->rotate_mode &&
+		    rga_base->render_mode == BITBLT_MODE &&
+		    (!rga_base->rotate_mode ||
+		     (rga_base->rotate_mode == 1 && !rga_base->sina && rga_base->cosa == 65536)) &&
 		    src0->format == RGA_FORMAT_YCbCr_420_SP && dst->format == src0->format &&
 		    src0->rd_mode == RGA_RASTER_MODE && dst->rd_mode == RGA_RASTER_MODE &&
 		    src0->act_w < dst->act_w && src0->act_h < dst->act_h)
