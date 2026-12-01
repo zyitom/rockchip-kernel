@@ -31,6 +31,10 @@
 	pwms = <&pwm5 0 25000 0>;
 };
 
+&crypto {
+	status = "okay";
+};
+
 &fan {
 	rockchip,temp-trips = <55000 1>, <60000 2>, <65000 3>, <70000 4>;
 	rockchip,temp-hysteresis-millicelsius = <5000>;
@@ -56,6 +60,16 @@
 &pwm5 {
 	status = "disabled";
 	pinctrl-0 = <&pwm5m1_pins>;
+};
+
+&rkvenc0 {
+	venc-supply = <&vdd_vdenc_s0>;
+	mem-supply = <&vdd_vdenc_mem_s0>;
+};
+
+&rkvenc1 {
+	venc-supply = <&vdd_vdenc_s0>;
+	mem-supply = <&vdd_vdenc_mem_s0>;
 };
 
 &usbc0 {
