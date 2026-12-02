@@ -338,6 +338,8 @@ struct rkvenc_dev {
 
 #ifdef CONFIG_PM_DEVFREQ
 	struct devfreq *devfreq;
+	struct devfreq_dev_profile devfreq_profile;
+	struct monitor_dev_profile monitor_profile;
 	unsigned long core_rate_hz;
 	unsigned long core_current_rate_hz;
 	struct rockchip_opp_info opp_info;
@@ -2292,7 +2294,7 @@ static int rkvenc_devfreq_get_cur_freq(struct device *dev,
 	return 0;
 }
 
-static struct devfreq_dev_profile rkvenc_devfreq_profile = {
+static const struct devfreq_dev_profile rkvenc_devfreq_profile = {
 	.target	= rkvenc_devfreq_target,
 	.get_dev_status	= rkvenc_devfreq_get_dev_status,
 	.get_cur_freq = rkvenc_devfreq_get_cur_freq,
@@ -2357,7 +2359,7 @@ static const struct of_device_id rockchip_rkvenc_of_match[] = {
 	{},
 };
 
-static struct monitor_dev_profile venc_mdevp = {
+static const struct monitor_dev_profile venc_mdevp = {
 	.type = MONITOR_TYPE_DEV,
 	.check_rate_volt = rockchip_monitor_check_rate_volt,
 	.low_temp_adjust = rockchip_monitor_dev_low_temp_adjust,
@@ -2370,6 +2372,7 @@ static int rkvenc_devfreq_init(struct mpp_dev *mpp)
 	struct clk *clk_core = enc->core_clk_info.clk;
 	struct device *dev = mpp->dev;
 	struct rockchip_opp_info *opp_info = &enc->opp_info;
+	struct dev_pm_opp *opp;
 	int ret = 0;
 
 	if (!clk_core)
@@ -2394,10 +2397,17 @@ static int rkvenc_devfreq_init(struct mpp_dev *mpp)
 	venc_governor_count++;
 	mutex_unlock(&venc_governor_mutex);
 
-	rkvenc_devfreq_profile.initial_freq = clk_get_rate(clk_core);
-	enc->core_rate_hz = rkvenc_devfreq_profile.initial_freq;
+	enc->devfreq_profile = rkvenc_devfreq_profile;
+	enc->core_rate_hz = clk_get_rate(clk_core);
+	enc->core_current_rate_hz = enc->core_rate_hz;
+	/* Only table frequencies can be charged to devfreq time-in-state. */
+	opp = dev_pm_opp_find_freq_exact(dev, enc->core_rate_hz, true);
+	if (!IS_ERR(opp)) {
+		enc->devfreq_profile.initial_freq = enc->core_rate_hz;
+		dev_pm_opp_put(opp);
+	}
 	enc->devfreq = devm_devfreq_add_device(dev,
-					       &rkvenc_devfreq_profile,
+					       &enc->devfreq_profile,
 					       "venc_ondemand", (void *)enc);
 	if (IS_ERR(enc->devfreq)) {
 		ret = PTR_ERR(enc->devfreq);
@@ -2407,9 +2417,10 @@ static int rkvenc_devfreq_init(struct mpp_dev *mpp)
 
 	devfreq_register_opp_notifier(dev, enc->devfreq);
 
-	venc_mdevp.data = enc->devfreq;
-	venc_mdevp.opp_info = opp_info;
-	enc->mdev_info = rockchip_system_monitor_register(dev, &venc_mdevp);
+	enc->monitor_profile = venc_mdevp;
+	enc->monitor_profile.data = enc->devfreq;
+	enc->monitor_profile.opp_info = opp_info;
+	enc->mdev_info = rockchip_system_monitor_register(dev, &enc->monitor_profile);
 	if (IS_ERR(enc->mdev_info)) {
 		dev_dbg(dev, "without system monitor\n");
 		enc->mdev_info = NULL;
