@@ -8,6 +8,8 @@
  *
  */
 
+#include <crypto/xts.h>
+
 #include "rk_crypto_skcipher_utils.h"
 
 struct rk_crypto_algt *rk_cipher_get_algt(struct crypto_skcipher *tfm)
@@ -232,6 +234,11 @@ int rk_cipher_setkey(struct crypto_skcipher *cipher, const u8 *key, unsigned int
 		    keylen != (AES_KEYSIZE_192 * key_factor) &&
 		    keylen != (AES_KEYSIZE_256 * key_factor))
 			goto exit;
+		if (algt->mode == CIPHER_MODE_XTS) {
+			ret = xts_verify_key(cipher, key, keylen);
+			if (ret)
+				goto exit;
+		}
 		break;
 	case CIPHER_ALGO_SM4:
 		if (keylen != (SM4_KEY_SIZE * key_factor))

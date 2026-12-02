@@ -1714,7 +1714,7 @@ static int dwcmshc_probe(struct platform_device *pdev)
 	rk_priv = devm_kzalloc(&pdev->dev, sizeof(struct rk35xx_priv), GFP_KERNEL);
 	if (!rk_priv) {
 		err = -ENOMEM;
-		goto err_clk;
+		goto err_bus_clk;
 	}
 
 	rk_priv->acpi_en = has_acpi_companion(&pdev->dev);

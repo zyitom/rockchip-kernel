@@ -233,6 +233,7 @@ struct rockchip_canfd {
 	int rx_fifo_shift;
 	u32 rx_fifo_mask;
 	bool txtorx;
+	u8 loopback_retries;
 	u32 tx_invalid[4];
 	struct delayed_work tx_err_work;
 	u32 delay_time_ms;
@@ -434,7 +435,7 @@ static int rockchip_canfd_start(struct net_device *ndev)
 
 	/* Loopback Mode */
 	if (rcan->can.ctrlmode & CAN_CTRLMODE_LOOPBACK)
-		val |= MODE_SELF_TEST | MODE_LBACK;
+		val |= MODE_SELF_TEST | MODE_LBACK | MODE_SILENT | MODE_RXSTX;
 
 	/* Listen-only mode */
 	if (rcan->can.ctrlmode & CAN_CTRLMODE_LISTENONLY)
@@ -522,6 +523,12 @@ static void rockchip_canfd_tx_err_delay_work(struct work_struct *work)
 	}
 }
 
+static bool rockchip_canfd_classic_loopback(struct rockchip_canfd *rcan)
+{
+	return rcan->mode <= ROCKCHIP_RK3568_CAN_MODE &&
+	       (rcan->can.ctrlmode & CAN_CTRLMODE_LOOPBACK);
+}
+
 /* transmit a CAN message
  * message layout in the sk_buff should be like this:
  * xx xx xx xx         ff         ll 00 11 22 33 44 55 66 77
@@ -571,14 +578,17 @@ static netdev_tx_t rockchip_canfd_start_xmit(struct sk_buff *skb,
 			dlc |= TX_FD_BRS_ENABLE;
 	}
 
-	if (rcan->txtorx && rcan->mode <= ROCKCHIP_RK3568_CAN_MODE && cf->can_id & CAN_EFF_FLAG)
+	if ((rcan->can.ctrlmode & CAN_CTRLMODE_LOOPBACK) ||
+	    (rcan->txtorx && rcan->mode <= ROCKCHIP_RK3568_CAN_MODE &&
+	     (cf->can_id & CAN_EFF_FLAG)))
 		rockchip_canfd_write(rcan, CAN_MODE,
 				     rockchip_canfd_read(rcan, CAN_MODE) | MODE_RXSTX);
 	else
 		rockchip_canfd_write(rcan, CAN_MODE,
 				     rockchip_canfd_read(rcan, CAN_MODE) & (~MODE_RXSTX));
 
-	if (!rcan->txtorx && rcan->mode <= ROCKCHIP_RK3568_CAN_MODE && cf->can_id & CAN_EFF_FLAG) {
+	if (!rcan->txtorx && !rockchip_canfd_classic_loopback(rcan) &&
+	    rcan->mode <= ROCKCHIP_RK3568_CAN_MODE && (cf->can_id & CAN_EFF_FLAG)) {
 		/* Two frames are sent consecutively.
 		 * Before the first frame is tx finished,
 		 * the register of the second frame is configured.
@@ -608,17 +618,19 @@ static netdev_tx_t rockchip_canfd_start_xmit(struct sk_buff *skb,
 		rockchip_canfd_write(rcan, CAN_TXDAT0 + i,
 				     *(u32 *)(cf->data + i));
 
+	rcan->loopback_retries = 0;
 	can_put_echo_skb(skb, ndev, 0, 0);
 	rockchip_canfd_write(rcan, CAN_MODE,
 			     rockchip_canfd_read(rcan, CAN_MODE) | MODE_SPACE_RX);
 	rockchip_canfd_write(rcan, CAN_CMD, cmd);
 	rockchip_canfd_write(rcan, CAN_MODE,
 			     rockchip_canfd_read(rcan, CAN_MODE) & (~MODE_SPACE_RX));
-	schedule_delayed_work(&rcan->tx_err_work, msecs_to_jiffies(rcan->delay_time_ms));
+	if (!rockchip_canfd_classic_loopback(rcan))
+		schedule_delayed_work(&rcan->tx_err_work, msecs_to_jiffies(rcan->delay_time_ms));
 	return NETDEV_TX_OK;
 }
 
-static int rockchip_canfd_rx(struct net_device *ndev)
+static int rockchip_canfd_rx(struct net_device *ndev, bool *bad_eff)
 {
 	struct rockchip_canfd *rcan = netdev_priv(ndev);
 	struct net_device_stats *stats = &ndev->stats;
@@ -637,10 +649,20 @@ static int rockchip_canfd_rx(struct net_device *ndev)
 
 	if (rcan->mode <= ROCKCHIP_RK3568_CAN_MODE) {
 		/* may be an empty frame */
-		if (!dlc && !id_rockchip_canfd)
+		if (!dlc && !id_rockchip_canfd && !bad_eff)
 			return 1;
 
-		if (rcan->txtorx) {
+		/* On these controllers an extended transmission can lose its IDE bit.
+		 * In internal loopback the RX FIFO contains only our outstanding TX.
+		 */
+		if (bad_eff && !(dlc & FORMAT_MASK) &&
+		    (rockchip_canfd_read(rcan, CAN_TXFIC) & FORMAT_MASK) &&
+		    id_rockchip_canfd == (rockchip_canfd_read(rcan, CAN_TXID) & CAN_SFF_MASK)) {
+			*bad_eff = true;
+			return 1;
+		}
+
+		if (rcan->txtorx && !(rcan->can.ctrlmode & CAN_CTRLMODE_LOOPBACK)) {
 			if (rockchip_canfd_read(rcan, CAN_TX_CHECK_FIC) & FORMAT_MASK) {
 				ret = rockchip_canfd_read(rcan, CAN_TXID) & CAN_SFF_MASK;
 				if ((id_rockchip_canfd == ret) && !(dlc & FORMAT_MASK))
@@ -730,7 +752,7 @@ static int rockchip_canfd_rx_poll(struct napi_struct *napi, int quota)
 	quota = rockchip_canfd_get_rx_fifo_cnt(ndev);
 	if (quota) {
 		while (work_done < quota)
-			work_done += rockchip_canfd_rx(ndev);
+			work_done += rockchip_canfd_rx(ndev, NULL);
 	}
 
 	if (work_done < 6) {
@@ -818,15 +840,45 @@ static irqreturn_t rockchip_canfd_interrupt(int irq, void *dev_id)
 	u32 quota, work_done = 0;
 
 	isr = rockchip_canfd_read(rcan, CAN_INT);
+	if (rockchip_canfd_classic_loopback(rcan)) {
+		u32 done = isr & (TX_FINISH_INT | RX_FINISH_INT);
+		bool bad_eff = false;
+
+		/* Complete from the received hardware frame. RX and TX interrupts
+		 * may arrive separately. Acknowledge before retrying or waking TX.
+		 */
+		rockchip_canfd_write(rcan, CAN_INT, done);
+		isr &= ~done;
+		if (done & RX_FINISH_INT) {
+			quota = (rockchip_canfd_read(rcan, CAN_RXFC) & rcan->rx_fifo_mask) >>
+				rcan->rx_fifo_shift;
+			if (quota) {
+				while (work_done < quota)
+					work_done += rockchip_canfd_rx(ndev, &bad_eff);
+				if (!bad_eff) {
+					stats->tx_bytes += can_get_echo_skb(ndev, 0, NULL);
+					stats->tx_packets++;
+					netif_wake_queue(ndev);
+				} else if (++rcan->loopback_retries <= 3) {
+					rockchip_canfd_write(rcan, CAN_CMD, CAN_TX1_REQ);
+				} else {
+					can_free_echo_skb(ndev, 0, NULL);
+					stats->tx_errors++;
+					netif_wake_queue(ndev);
+				}
+			}
+		}
+	}
 	if (isr & TX_FINISH_INT) {
 		cancel_delayed_work(&rcan->tx_err_work);
 		dlc = rockchip_canfd_read(rcan, CAN_TXFIC);
-		if (rcan->txtorx && rcan->mode <= ROCKCHIP_RK3568_CAN_MODE && dlc & FORMAT_MASK) {
+		if (rcan->txtorx && !(rcan->can.ctrlmode & CAN_CTRLMODE_LOOPBACK) &&
+		    rcan->mode <= ROCKCHIP_RK3568_CAN_MODE && (dlc & FORMAT_MASK)) {
 			rockchip_canfd_write(rcan, CAN_TX_CHECK_FIC, FORMAT_MASK);
 			quota = rockchip_canfd_get_rx_fifo_cnt(ndev);
 			if (quota) {
 				while (work_done < quota)
-					work_done += rockchip_canfd_rx(ndev);
+					work_done += rockchip_canfd_rx(ndev, NULL);
 			}
 			if (rockchip_canfd_read(rcan, CAN_TX_CHECK_FIC) & CAN_TX0_REQ)
 				rockchip_canfd_write(rcan, CAN_CMD, CAN_TX1_REQ);
@@ -853,7 +905,7 @@ static irqreturn_t rockchip_canfd_interrupt(int irq, void *dev_id)
 				rcan->rx_fifo_shift;
 			if (quota) {
 				while (work_done < quota)
-					work_done += rockchip_canfd_rx(ndev);
+					work_done += rockchip_canfd_rx(ndev, NULL);
 			}
 		}
 	}
@@ -1186,6 +1238,8 @@ static void rockchip_canfd_remove(struct platform_device *pdev)
 	struct rockchip_canfd *rcan = netdev_priv(ndev);
 
 	unregister_netdev(ndev);
+	irq_set_affinity_hint(ndev->irq, NULL);
+	devm_free_irq(&pdev->dev, ndev->irq, ndev);
 	pm_runtime_disable(&pdev->dev);
 	if (rcan->mode == ROCKCHIP_RK3568_CAN_MODE_V2)
 		netif_napi_del(&rcan->napi);

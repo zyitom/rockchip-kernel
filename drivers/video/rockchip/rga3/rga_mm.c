@@ -409,6 +409,22 @@ static void rga_free_virt_addr(struct rga_virt_addr **virt_addr_p)
 	*virt_addr_p = NULL;
 }
 
+/* Public format-only imports describe the default layout in pixels. Jobs
+ * that provide a specific byte layout populate size before mapping.
+ */
+static int rga_mm_import_size(const struct rga_memory_parm *parm)
+{
+	u32 width = parm->width;
+
+	if (parm->size)
+		return parm->size <= INT_MAX ? (int)parm->size : -EOVERFLOW;
+	if (!width || width > U16_MAX || !parm->height || parm->height > U16_MAX)
+		return -EINVAL;
+	if (rga_is_yuv10bit_format(parm->format))
+		width = rga3_yuv10_stride(width, true);
+	return rga_image_size_cal(width, parm->height, parm->format, NULL, NULL, NULL);
+}
+
 static int rga_alloc_virt_addr(struct rga_virt_addr **virt_addr_p,
 			       uint64_t viraddr,
 			       struct rga_memory_parm *memory_parm,
@@ -425,13 +441,9 @@ static int rga_alloc_virt_addr(struct rga_virt_addr **virt_addr_p,
 	struct page **pages = NULL;
 	struct rga_virt_addr *virt_addr = NULL;
 
-	if (memory_parm->size)
-		img_size = memory_parm->size;
-	else
-		img_size = rga_image_size_cal(memory_parm->width,
-					      memory_parm->height,
-					      memory_parm->format,
-					      NULL, NULL, NULL);
+	img_size = rga_mm_import_size(memory_parm);
+	if (img_size <= 0)
+		return img_size ?: -EINVAL;
 
 	offset = viraddr & (~PAGE_MASK);
 	count = RGA_GET_PAGE_COUNT(img_size + offset);
@@ -579,13 +591,7 @@ static int rga_mm_map_dma_buffer(struct rga_external_buffer *external_buffer,
 		return -EINVAL;
 	}
 
-	if (external_buffer->memory_parm.size)
-		ex_buffer_size = external_buffer->memory_parm.size;
-	else
-		ex_buffer_size = rga_image_size_cal(external_buffer->memory_parm.width,
-						    external_buffer->memory_parm.height,
-						    external_buffer->memory_parm.format,
-						    NULL, NULL, NULL);
+	ex_buffer_size = rga_mm_import_size(&external_buffer->memory_parm);
 	if (ex_buffer_size <= 0) {
 		rga_err("failed to calculating buffer size!\n");
 		rga_dump_memory_parm(&external_buffer->memory_parm);
@@ -899,13 +905,7 @@ static int rga_mm_map_phys_addr(struct rga_external_buffer *external_buffer,
 		return -EINVAL;
 	}
 
-	if (external_buffer->memory_parm.size)
-		buffer_size = external_buffer->memory_parm.size;
-	else
-		buffer_size = rga_image_size_cal(external_buffer->memory_parm.width,
-						 external_buffer->memory_parm.height,
-						 external_buffer->memory_parm.format,
-						 NULL, NULL, NULL);
+	buffer_size = rga_mm_import_size(&external_buffer->memory_parm);
 	if (buffer_size <= 0) {
 		rga_err("failed to calculating buffer size!\n");
 		rga_dump_memory_parm(&external_buffer->memory_parm);
@@ -1440,6 +1440,18 @@ static int rga_mm_sgt_to_page_table(struct sg_table *sg,
 	return 0;
 }
 
+/* RGA2's legacy 10-bit raster ABI already supplies a byte stride. */
+static u32 rga_mm_plane_stride(struct rga_job *job, const struct rga_img_info_t *img)
+{
+	if ((job->scheduler->core == RGA3_SCHEDULER_CORE0 ||
+	     job->scheduler->core == RGA3_SCHEDULER_CORE1) &&
+	    (!img->rd_mode || img->rd_mode == RGA_RASTER_MODE) &&
+	    rga_is_yuv10bit_format(img->format))
+		return rga3_yuv10_stride(img->vir_w, img->compact_mode != RGA_10BIT_INCOMPACT);
+
+	return img->vir_w;
+}
+
 static int rga_mm_set_mmu_base(struct rga_job *job,
 			       struct rga_img_info_t *img,
 			       struct rga_job_buffer *job_buf)
@@ -1459,7 +1471,7 @@ static int rga_mm_set_mmu_base(struct rga_job *job,
 	int uv_offset = 0;
 	int v_offset = 0;
 
-	img_size = rga_image_size_cal(img->vir_w, img->vir_h, img->format,
+	img_size = rga_image_size_cal(rga_mm_plane_stride(job, img), img->vir_h, img->format,
 				      &yrgb_size, &uv_size, &v_size);
 	if (img_size <= 0) {
 		rga_job_err(job, "Image size cal error! width = %d, height = %d, format = %s\n",
@@ -1576,7 +1588,7 @@ static int rga_mm_set_mmu_base(struct rga_job *job,
 		rga_mm_sgt_to_page_table(sgt, page_table, page_count, false);
 
 		img->yrgb_addr = img_offset;
-		rga_convert_addr(img, false);
+		rga_convert_addr(img, rga_mm_plane_stride(job, img));
 	}
 
 	job_buf->page_table = page_table;
@@ -1868,7 +1880,7 @@ static int rga_mm_get_channel_handle_info(struct rga_mm *mm,
 	int handle = 0;
 	int img_size, yrgb_size, uv_size, v_size;
 
-	img_size = rga_image_size_cal(img->vir_w, img->vir_h, img->format,
+	img_size = rga_image_size_cal(rga_mm_plane_stride(job, img), img->vir_h, img->format,
 				      &yrgb_size, &uv_size, &v_size);
 	if (img_size <= 0) {
 		rga_job_err(job, "Image size cal error! width = %d, height = %d, format = %s\n",
@@ -1920,7 +1932,7 @@ static int rga_mm_get_channel_handle_info(struct rga_mm *mm,
 			}
 		}
 
-		rga_convert_addr(img, false);
+		rga_convert_addr(img, rga_mm_plane_stride(job, img));
 	}
 
 	if (job->scheduler->data->mmu == RGA_MMU &&
@@ -2104,13 +2116,18 @@ static void rga_mm_put_channel_external_buffer(struct rga_job_buffer *job_buffer
 	job_buffer->ex_addr = NULL;
 }
 
-static int rga_mm_get_channel_external_buffer(int mmu_flag,
+static int rga_mm_get_channel_external_buffer(struct rga_job *job, int mmu_flag,
 					      struct rga_img_info_t *img_info,
 					      struct rga_job_buffer *job_buffer)
 {
 	struct dma_buf *dma_buf = NULL;
 	struct rga_external_buffer *external_buffer = NULL;
 
+	int size = rga_image_size_cal(rga_mm_plane_stride(job, img_info), img_info->vir_h,
+				      img_info->format, NULL, NULL, NULL);
+
+	if (size <= 0)
+		return size ?: -EINVAL;
 	/* Default unsupported multi-planar format */
 	external_buffer = kzalloc(sizeof(*external_buffer), GFP_KERNEL);
 	if (external_buffer == NULL) {
@@ -2140,6 +2157,7 @@ static int rga_mm_get_channel_external_buffer(int mmu_flag,
 		return -EINVAL;
 	}
 
+	external_buffer->memory_parm.size = size;
 	external_buffer->memory_parm.width = img_info->vir_w;
 	external_buffer->memory_parm.height = img_info->vir_h;
 	external_buffer->memory_parm.format = img_info->format;
@@ -2186,7 +2204,7 @@ static int rga_mm_get_external_buffer(struct rga_job *job,
 
 	if (likely(src0)) {
 		mmu_flag = ((req->mmu_info.mmu_flag >> 8) & 1);
-		ret = rga_mm_get_channel_external_buffer(mmu_flag, src0, &buffers->src_buffer);
+		ret = rga_mm_get_channel_external_buffer(job, mmu_flag, src0, &buffers->src_buffer);
 		if (ret < 0) {
 			rga_job_err(job, "Cannot get src0 channel buffer!\n");
 			return ret;
@@ -2195,7 +2213,7 @@ static int rga_mm_get_external_buffer(struct rga_job *job,
 
 	if (likely(dst)) {
 		mmu_flag = ((req->mmu_info.mmu_flag >> 10) & 1);
-		ret = rga_mm_get_channel_external_buffer(mmu_flag, dst, &buffers->dst_buffer);
+		ret = rga_mm_get_channel_external_buffer(job, mmu_flag, dst, &buffers->dst_buffer);
 		if (ret < 0) {
 			rga_job_err(job, "Cannot get dst channel buffer!\n");
 			goto error_put_buffer;
@@ -2204,7 +2222,7 @@ static int rga_mm_get_external_buffer(struct rga_job *job,
 
 	if (src1) {
 		mmu_flag = ((req->mmu_info.mmu_flag >> 9) & 1);
-		ret = rga_mm_get_channel_external_buffer(mmu_flag, src1, &buffers->src1_buffer);
+		ret = rga_mm_get_channel_external_buffer(job, mmu_flag, src1, &buffers->src1_buffer);
 		if (ret < 0) {
 			rga_job_err(job, "Cannot get src1 channel buffer!\n");
 			goto error_put_buffer;
@@ -2213,7 +2231,7 @@ static int rga_mm_get_external_buffer(struct rga_job *job,
 
 	if (els) {
 		mmu_flag = ((req->mmu_info.mmu_flag >> 11) & 1);
-		ret = rga_mm_get_channel_external_buffer(mmu_flag, els, &buffers->els_buffer);
+		ret = rga_mm_get_channel_external_buffer(job, mmu_flag, els, &buffers->els_buffer);
 		if (ret < 0) {
 			rga_job_err(job, "Cannot get els channel buffer!\n");
 			goto error_put_buffer;
@@ -2287,7 +2305,7 @@ static int rga_mm_map_channel_job_buffer(struct rga_job *job,
 		}
 	}
 
-	rga_convert_addr(img, false);
+	rga_convert_addr(img, rga_mm_plane_stride(job, img));
 
 	job_buffer->addr = buffer;
 
@@ -2428,7 +2446,7 @@ static int rga_mm_alloc_channel_fake_buffer(struct rga_job *job,
 		return -ENOMEM;
 	}
 
-	size = rga_image_size_cal(img->vir_w, img->vir_h, img->format,
+	size = rga_image_size_cal(rga_mm_plane_stride(job, img), img->vir_h, img->format,
 				  NULL, NULL, NULL);
 	dma_buf = rga_dma_alloc_coherent(job->scheduler, size);
 	if (dma_buf == NULL) {
@@ -2467,7 +2485,7 @@ static int rga_mm_alloc_channel_fake_buffer(struct rga_job *job,
 	if (ret < 0)
 		goto error_free_dma_buf;
 
-	rga_convert_addr(img, false);
+	rga_convert_addr(img, rga_mm_plane_stride(job, img));
 
 	job_buffer->addr = buffer;
 

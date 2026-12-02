@@ -730,6 +730,27 @@ done_unlock:
 	return ret;
 }
 
+/* Prepare a separate DMA address space before changing the device attachment. */
+struct iommu_domain *iommu_dma_alloc_private_domain(struct device *dev)
+{
+	struct iommu_domain *domain;
+	int ret;
+
+	domain = iommu_paging_domain_alloc(dev);
+	if (IS_ERR(domain))
+		return domain;
+	domain->type = IOMMU_DOMAIN_DMA;
+	ret = iommu_get_dma_cookie(domain);
+	if (!ret)
+		ret = iommu_dma_init_domain(domain, dev);
+	if (ret) {
+		iommu_domain_free(domain);
+		return ERR_PTR(ret);
+	}
+	return domain;
+}
+EXPORT_SYMBOL_GPL(iommu_dma_alloc_private_domain);
+
 /**
  * dma_info_to_prot - Translate DMA API directions and attributes to IOMMU API
  *                    page flags.

@@ -75,7 +75,8 @@ const char *rga_get_mmu_type_str(enum rga_mmu mmu_type);
 const char *rga_get_dma_data_direction_str(enum dma_data_direction dir);
 const char *rga_get_core_name(enum RGA_SCHEDULER_CORE core);
 
-void rga_convert_addr(struct rga_img_info_t *img, bool before_vir_get_channel);
+u32 rga3_yuv10_stride(u16 pixels, bool compact);
+void rga_convert_addr(struct rga_img_info_t *img, u32 plane_stride);
 void rga_swap_pd_mode(struct rga_req *req_rga);
 int rga_image_size_cal(int w, int h, int format,
 		       int *yrgb_size, int *uv_size, int *v_size);

@@ -665,15 +665,18 @@ static char *crypto_rv1126_algs_name[] = {
 	"rsa"
 };
 
-static char *crypto_full_algs_name[] = {
-	"ecb(sm4)", "cbc(sm4)", "cfb(sm4)", "ofb(sm4)", "ctr(sm4)", "gcm(sm4)",
-	"ecb(aes)", "cbc(aes)", "cfb(aes)", "ofb(aes)", "ctr(aes)", "gcm(aes)",
-	"ecb(des)", "cbc(des)", "cfb(des)", "ofb(des)",
-	"ecb(des3_ede)", "cbc(des3_ede)", "cfb(des3_ede)", "ofb(des3_ede)",
-	"sha1", "sha224", "sha256", "sha384", "sha512", "md5", "sm3",
-	"hmac(sha1)", "hmac(sha256)", "hmac(sha512)", "hmac(md5)", "hmac(sm3)",
-	"rsa", "ecc-192", "ecc-224", "ecc-256", "sm2",
-};
+#define RK_CRYPTO_FULL_ALGS \
+	"ecb(sm4)", "cbc(sm4)", "cfb(sm4)", "ofb(sm4)", "ctr(sm4)", "gcm(sm4)", \
+	"ecb(aes)", "cbc(aes)", "cfb(aes)", "ofb(aes)", "ctr(aes)", "gcm(aes)", \
+	"ecb(des)", "cbc(des)", "cfb(des)", "ofb(des)", \
+	"ecb(des3_ede)", "cbc(des3_ede)", "cfb(des3_ede)", "ofb(des3_ede)", \
+	"sha1", "sha224", "sha256", "sha384", "sha512", "md5", "sm3", \
+	"hmac(sha1)", "hmac(sha256)", "hmac(sha512)", "hmac(md5)", "hmac(sm3)", \
+	"rsa", "ecc-192", "ecc-224", "ecc-256", "sm2"
+
+static char *crypto_full_algs_name[] = { RK_CRYPTO_FULL_ALGS };
+static char *rk3588_algs_name[] = { RK_CRYPTO_FULL_ALGS, "xts(aes)" };
+
 
 static const struct rk_crypto_soc_data px30_soc_data =
 	RK_CRYPTO_V2_SOC_DATA_INIT(crypto_no_sm_algs_name, false);
@@ -683,6 +686,9 @@ static const struct rk_crypto_soc_data rv1126_soc_data =
 
 static const struct rk_crypto_soc_data full_soc_data =
 	RK_CRYPTO_V2_SOC_DATA_INIT(crypto_full_algs_name, false);
+
+static const struct rk_crypto_soc_data rk3588_soc_data =
+	RK_CRYPTO_V2_SOC_DATA_INIT(rk3588_algs_name, false);
 
 static const struct rk_crypto_soc_data cryto_v3_soc_data =
 	RK_CRYPTO_V3_SOC_DATA_INIT(crypto_full_algs_name);
@@ -729,7 +735,7 @@ static const struct of_device_id crypto_of_id_table[] = {
 	},
 	{
 		.compatible = "rockchip,rk3588-crypto",
-		.data = (void *)&full_soc_data,
+		.data = (void *)&rk3588_soc_data,
 	},
 #endif
 

@@ -353,6 +353,10 @@ static void RGA3_set_reg_win0_info(u8 *base, struct rga3_req *msg)
 			uv_stride = ((msg->win0.vir_w + 15) & ~15) >> 2;
 		else
 			uv_stride = stride;
+		if (yuv10) {
+			stride = rga3_yuv10_stride(msg->win0.vir_w, msg->win0.is_10b_compact) >> 2;
+			uv_stride = stride;
+		}
 		break;
 
 	case 1: /* fbc */
@@ -738,6 +742,10 @@ static void RGA3_set_reg_win1_info(u8 *base, struct rga3_req *msg)
 			uv_stride = ((msg->win1.vir_w + 15) & ~15) >> 2;
 		else
 			uv_stride = stride;
+		if (yuv10) {
+			stride = rga3_yuv10_stride(msg->win1.vir_w, msg->win1.is_10b_compact) >> 2;
+			uv_stride = stride;
+		}
 		break;
 
 	case 1: /* fbc */
@@ -989,6 +997,10 @@ static void RGA3_set_reg_wr_info(u8 *base, struct rga3_req *msg)
 
 		*bRGA3_WR_U_BASE = (u32) msg->wr.uv_addr;
 
+		if (yuv10) {
+			stride = rga3_yuv10_stride(msg->wr.vir_w, msg->wr.is_10b_compact) >> 2;
+			uv_stride = stride;
+		}
 		break;
 
 	case 1: /* fbc */

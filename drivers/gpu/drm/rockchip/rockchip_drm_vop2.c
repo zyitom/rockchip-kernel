@@ -18961,6 +18961,8 @@ static int vop2_create_crtc(struct vop2 *vop2, uint8_t enabled_vp_mask)
 
 		if (win->type != DRM_PLANE_TYPE_OVERLAY)
 			continue;
+		if (!vop2->support_multi_area && vop2_cluster_sub_window(win))
+			continue;
 		/*
 		 * Only dual display on rk3568(which need two crtcs) need mirror win
 		 */
@@ -18981,6 +18983,8 @@ static int vop2_create_crtc(struct vop2 *vop2, uint8_t enabled_vp_mask)
 				 * of exact possibel_crtcs calculated from enabled_vp_mask
 				 * for vop3, whose wins may not support every video port.
 				 */
+				if (!possible_crtcs)
+					continue;
 				possible_crtcs = BIT(ffs(possible_crtcs) - 1);
 			} else {
 				crtc = vop2_find_crtc_by_plane_mask(vop2, win->phys_id);

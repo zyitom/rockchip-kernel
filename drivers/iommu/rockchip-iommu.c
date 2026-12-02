@@ -130,6 +130,7 @@ struct rk_iommu {
 	bool cmd_retry;
 	bool master_handle_irq;
 	bool first_reset_disabled;
+	bool firmware_handoff_done;
 	struct iommu_device iommu;
 	struct list_head node; /* entry in rk_iommu_domain.iommus */
 	struct iommu_domain *domain; /* domain to which iommu is attached */
@@ -462,19 +463,6 @@ static int rk_iommu_enable_stall(struct rk_iommu *iommu)
 	/* Stall can only be enabled if paging is enabled */
 	if (!rk_iommu_is_paging_enabled(iommu))
 		return 0;
-
-	/*
-	 * Boot firmware can leave a bank in PAGE_FAULT_ACTIVE with no handler
-	 * (PAGE_FAULT_ACTIVE & !STALL_ACTIVE & IDLE).  Such a bank ignores
-	 * CMD_ENABLE_STALL and never reaches STALL_ACTIVE, timing out the poll
-	 * below.  Acknowledge any stale fault first so every bank starts clean.
-	 */
-	for (i = 0; i < iommu->num_mmu; i++) {
-		if (rk_iommu_read(iommu->bases[i], RK_MMU_STATUS) &
-		    RK_MMU_STATUS_PAGE_FAULT_ACTIVE)
-			writel(RK_MMU_CMD_PAGE_FAULT_DONE,
-			       iommu->bases[i] + RK_MMU_COMMAND);
-	}
 
 read_wa:
 	rk_iommu_command(iommu, RK_MMU_CMD_ENABLE_STALL);
@@ -1211,6 +1199,21 @@ static int rk_iommu_enable(struct rk_iommu *iommu)
 	ret = clk_bulk_enable(iommu->num_clocks, iommu->clocks);
 	if (ret)
 		return ret;
+
+	/* Only the first enable can inherit an idle fault from boot firmware. */
+	if (!iommu->firmware_handoff_done && !iommu->skip_read) {
+		u32 mask = RK_MMU_STATUS_PAGE_FAULT_ACTIVE | RK_MMU_STATUS_IDLE |
+			   RK_MMU_STATUS_STALL_ACTIVE | RK_MMU_STATUS_PAGING_ENABLED;
+
+		for (i = 0; i < iommu->num_mmu; i++) {
+			u32 status = rk_iommu_read(iommu->bases[i], RK_MMU_STATUS);
+
+			if ((status & mask) == (mask & ~RK_MMU_STATUS_STALL_ACTIVE))
+				rk_iommu_write(iommu->bases[i], RK_MMU_COMMAND,
+					       RK_MMU_CMD_PAGE_FAULT_DONE);
+		}
+		iommu->firmware_handoff_done = true;
+	}
 
 	ret = rk_iommu_enable_stall(iommu);
 	if (ret)

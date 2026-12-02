@@ -770,34 +770,26 @@ const char *rga_get_core_name(enum RGA_SCHEDULER_CORE core)
 	}
 }
 
-void rga_convert_addr(struct rga_img_info_t *img, bool before_vir_get_channel)
+u32 rga3_yuv10_stride(u16 pixels, bool compact)
 {
-	/*
-	 * If it is not using dma fd, the virtual/phyical address is assigned
-	 * to the address of the corresponding channel.
-	 */
+	return ALIGN(compact ? DIV_ROUND_UP((u32)pixels * 10, 8) : pixels * 2, 16);
+}
 
-	//img->yrgb_addr = img->uv_addr;
+void rga_convert_addr(struct rga_img_info_t *img, u32 plane_stride)
+{
+	u64 plane_size = (u64)plane_stride * img->vir_h;
 
-	/*
-	 * if before_vir_get_channel is true, then convert addr by default
-	 * when has iova (before_vir_get_channel is false),
-	 * need to consider whether fbc case
-	 */
-	if (img->rd_mode != RGA_FBC_MODE || before_vir_get_channel) {
-		img->uv_addr = img->yrgb_addr + (img->vir_w * img->vir_h);
-
-		//warning: rga3 may need /2 for all
-		if (rga_is_yuv422p_format(img->format))
-			img->v_addr =
-				img->uv_addr + (img->vir_w * img->vir_h) / 2;
-		else
-			img->v_addr =
-				img->uv_addr + (img->vir_w * img->vir_h) / 4;
-	} else {
+	if (img->rd_mode == RGA_FBC_MODE) {
 		img->uv_addr = img->yrgb_addr;
 		img->v_addr = 0;
+		return;
 	}
+
+	img->uv_addr = img->yrgb_addr + plane_size;
+	if (rga_is_yuv422p_format(img->format))
+		img->v_addr = img->uv_addr + plane_size / 2;
+	else
+		img->v_addr = img->uv_addr + plane_size / 4;
 }
 
 void rga_swap_pd_mode(struct rga_req *req_rga)
@@ -822,6 +814,15 @@ int rga_image_size_cal(int w, int h, int format,
 	int yrgb = 0;
 	int uv = 0;
 	int v = 0;
+
+	/* For semi-planar 10-bit formats w is the byte pitch of each plane. */
+	if (rga_is_yuv10bit_format(format)) {
+		u64 luma = (u64)w * h;
+		u64 chroma = rga_is_yuv420_semi_planar_format(format) ? luma / 2 : luma;
+
+		if (w <= 0 || h <= 0 || luma + chroma > INT_MAX)
+			return -EINVAL;
+	}
 
 	switch (format) {
 	case RGA_FORMAT_RGBA_8888:

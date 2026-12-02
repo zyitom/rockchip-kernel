@@ -335,7 +335,7 @@ static bool rga_check_rotate(struct rga_job *job, const struct rga_hw_data *data
 }
 
 static int rga_task_assign(struct rga_job *job, struct rga_req *rga_base,
-			   int *edge_quirk_cores)
+			   int *nonpreferred_cores)
 {
 	struct rga_img_info_t *src0 = &rga_base->src;
 	struct rga_img_info_t *src1 = &rga_base->pat;
@@ -521,7 +521,20 @@ static int rga_task_assign(struct rga_job *job, struct rga_req *rga_base,
 		    src0->format == RGA_FORMAT_YCbCr_420_SP && dst->format == src0->format &&
 		    src0->rd_mode == RGA_RASTER_MODE && dst->rd_mode == RGA_RASTER_MODE &&
 		    src0->act_w < dst->act_w && src0->act_h < dst->act_h)
-			*edge_quirk_cores |= scheduler->core;
+			*nonpreferred_cores |= scheduler->core;
+
+		/* RK3588's RGA3 enlargement filter is bicubic. Prefer an eligible
+		 * RGA2 for an explicit bilinear enlargement of a raster image.
+		 */
+		if ((scheduler->core == RGA3_SCHEDULER_CORE0 ||
+		     scheduler->core == RGA3_SCHEDULER_CORE1) &&
+		    rga_base->render_mode == BITBLT_MODE &&
+		    src0->rd_mode == RGA_RASTER_MODE && dst->rd_mode == RGA_RASTER_MODE &&
+		    rga_base->interp.horiz == RGA_INTERP_LINEAR &&
+		    rga_base->interp.verti == RGA_INTERP_LINEAR &&
+		    src0->act_w < (need_swap ? dst->act_h : dst->act_w) &&
+		    src0->act_h < (need_swap ? dst->act_w : dst->act_h))
+			*nonpreferred_cores |= scheduler->core;
 
 		optional_cores |= scheduler->core;
 	}
@@ -540,7 +553,7 @@ int rga_job_assign(struct rga_job *job)
 	int ret;
 	int core = RGA_NONE_CORE;
 	int optional_cores = RGA_CORE_MASK;
-	int edge_quirk_cores = 0;
+	int nonpreferred_cores = 0;
 	int min_of_job_count = -1;
 	unsigned long flags;
 	struct rga_req *user_req;
@@ -549,7 +562,7 @@ int rga_job_assign(struct rga_job *job)
 	for (i = 0; i < job->task_count; i++) {
 		user_req = &job->task_list[i];
 
-		ret = rga_task_assign(job, user_req, &edge_quirk_cores);
+		ret = rga_task_assign(job, user_req, &nonpreferred_cores);
 		if (ret < 0) {
 			rga_job_err(job, "failed to assign task %d\n", i);
 			return ret;
@@ -562,8 +575,8 @@ int rga_job_assign(struct rga_job *job)
 	}
 
 	/* Resolve preferences only after intersecting every task's valid cores. */
-	if (optional_cores & ~edge_quirk_cores)
-		optional_cores &= ~edge_quirk_cores;
+	if (optional_cores & ~nonpreferred_cores)
+		optional_cores &= ~nonpreferred_cores;
 
 	for (i = 0; i < rga_drvdata->num_of_scheduler; i++) {
 		scheduler = rga_drvdata->scheduler[i];
