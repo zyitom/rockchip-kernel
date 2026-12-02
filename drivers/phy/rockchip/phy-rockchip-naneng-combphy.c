@@ -19,6 +19,8 @@
 #include <dt-bindings/phy/phy.h>
 
 #define BIT_WRITEABLE_SHIFT		16
+#define RK3568_PHYREG26			0x64
+#define RK3568_PHYREG26_FORCE_RTERM_DET_RDY	BIT(5)
 
 struct rockchip_combphy_priv;
 
@@ -72,7 +74,7 @@ struct rockchip_combphy_cfg {
 	const int num_clks;
 	const struct clk_bulk_data *clks;
 	const struct rockchip_combphy_grfcfg *grfcfg;
-	bool force_det_out; /* Tx detect Rx errata */
+	bool force_rxterm_det_rdy; /* Tx detect Rx errata */
 	int (*combphy_cfg)(struct rockchip_combphy_priv *priv);
 };
 
@@ -138,8 +140,9 @@ static int rockchip_combphy_pcie_init(struct rockchip_combphy_priv *priv)
 		}
 	}
 
-	if (priv->cfg->force_det_out)
-		rockchip_combphy_updatel(priv, GENMASK(5, 5), BIT(5), 0x19 << 2);
+	if (priv->cfg->force_rxterm_det_rdy)
+		rockchip_combphy_updatel(priv, RK3568_PHYREG26_FORCE_RTERM_DET_RDY,
+					 RK3568_PHYREG26_FORCE_RTERM_DET_RDY, RK3568_PHYREG26);
 
 	return ret;
 }
@@ -788,7 +791,7 @@ static const struct rockchip_combphy_cfg rk3562_combphy_cfgs = {
 	.clks		= rk3562_clks,
 	.grfcfg		= &rk3562_combphy_grfcfgs,
 	.combphy_cfg	= rk3562_combphy_cfg,
-	.force_det_out	= true,
+	.force_rxterm_det_rdy	= true,
 };
 
 static int rk3568_combphy_cfg(struct rockchip_combphy_priv *priv)
@@ -987,7 +990,7 @@ static const struct rockchip_combphy_cfg rk3568_combphy_cfgs = {
 	.clks		= rk3568_clks,
 	.grfcfg		= &rk3568_combphy_grfcfgs,
 	.combphy_cfg	= rk3568_combphy_cfg,
-	.force_det_out	= true,
+	.force_rxterm_det_rdy	= true,
 };
 
 static int rk3572_combphy_cfg(struct rockchip_combphy_priv *priv)
@@ -1216,7 +1219,7 @@ static const struct rockchip_combphy_cfg rk3572_combphy_cfgs = {
 	.clks		= rk3572_clks,
 	.grfcfg		= &rk3572_combphy_grfcfgs,
 	.combphy_cfg	= rk3572_combphy_cfg,
-	.force_det_out	= true,
+	.force_rxterm_det_rdy	= true,
 };
 
 static int rk3576_combphy_cfg(struct rockchip_combphy_priv *priv)
@@ -1446,7 +1449,7 @@ static const struct rockchip_combphy_cfg rk3576_combphy_cfgs = {
 	.clks		= rk3576_clks,
 	.grfcfg		= &rk3576_combphy_grfcfgs,
 	.combphy_cfg	= rk3576_combphy_cfg,
-	.force_det_out	= true,
+	.force_rxterm_det_rdy	= true,
 };
 
 static int rk3588_combphy_cfg(struct rockchip_combphy_priv *priv)
@@ -1691,7 +1694,7 @@ static const struct rockchip_combphy_cfg rk3588_combphy_cfgs = {
 	.clks		= rk3588_clks,
 	.grfcfg		= &rk3588_combphy_grfcfgs,
 	.combphy_cfg	= rk3588_combphy_cfg,
-	.force_det_out	= true,
+	.force_rxterm_det_rdy	= true,
 };
 
 static int rv1126b_combphy_cfg(struct rockchip_combphy_priv *priv)
@@ -1810,7 +1813,7 @@ static const struct rockchip_combphy_cfg rv1126b_combphy_cfgs = {
 	.clks		= rv1126b_clks,
 	.grfcfg		= &rv1126b_combphy_grfcfgs,
 	.combphy_cfg	= rv1126b_combphy_cfg,
-	.force_det_out	= true,
+	.force_rxterm_det_rdy	= true,
 };
 
 static const struct of_device_id rockchip_combphy_of_match[] = {

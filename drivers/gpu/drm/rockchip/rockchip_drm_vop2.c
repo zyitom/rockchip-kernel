@@ -1236,6 +1236,7 @@ static const struct drm_bus_format_enum_list drm_bus_format_enum_list[] = {
 	{ MEDIA_BUS_FMT_UYVY8_1X16, "UYVY8_1X16" },
 	{ MEDIA_BUS_FMT_RGB101010_1X30, "RGB101010_1X30" },
 	{ MEDIA_BUS_FMT_YUYV10_1X20, "YUYV10_1X20" },
+	{ MEDIA_BUS_FMT_UYVY10_1X20, "UYVY10_1X20" },
 };
 
 static DRM_ENUM_NAME_FN(drm_get_bus_format_name, drm_bus_format_enum_list)
@@ -3041,6 +3042,7 @@ static bool is_yuv_output(uint32_t bus_format)
 	case MEDIA_BUS_FMT_YUV8_1X24:
 	case MEDIA_BUS_FMT_YUV10_1X30:
 	case MEDIA_BUS_FMT_YUYV10_1X20:
+	case MEDIA_BUS_FMT_UYVY10_1X20:
 	case MEDIA_BUS_FMT_UYYVYY8_0_5X24:
 	case MEDIA_BUS_FMT_UYYVYY10_0_5X30:
 	case MEDIA_BUS_FMT_YUYV8_2X8:
@@ -6241,6 +6243,7 @@ static u32 vop2_get_hdmi_tmds_rate(struct rockchip_crtc_state *vcstate, u32 rate
 	case MEDIA_BUS_FMT_YUV8_1X24:
 	case MEDIA_BUS_FMT_YUYV8_1X16:
 	case MEDIA_BUS_FMT_YUYV10_1X20:
+	case MEDIA_BUS_FMT_UYVY10_1X20:
 		return rate;
 	case MEDIA_BUS_FMT_YUV10_1X30:
 	case MEDIA_BUS_FMT_RGB101010_1X30:
@@ -11053,6 +11056,7 @@ static void vop2_dither_setup(struct rockchip_crtc_state *vcstate, struct drm_cr
 		pre_dither_down_en = true;
 		break;
 	case MEDIA_BUS_FMT_YUYV10_1X20:
+	case MEDIA_BUS_FMT_UYVY10_1X20:
 	case MEDIA_BUS_FMT_YUV10_1X30:
 	case MEDIA_BUS_FMT_UYYVYY10_0_5X30:
 	case MEDIA_BUS_FMT_RGB101010_1X30:
@@ -18737,31 +18741,27 @@ static int vop2_create_crtc(struct vop2 *vop2, uint8_t enabled_vp_mask)
 
 		snprintf(clk_name, sizeof(clk_name), "dclk_vp%d", vp->id);
 		vp->dclk_rst = devm_reset_control_get_optional(vop2->dev, clk_name);
-		if (IS_ERR(vp->dclk_rst)) {
-			DRM_DEV_ERROR(vop2->dev, "failed to get dclk reset\n");
-			return PTR_ERR(vp->dclk_rst);
-		}
+		if (IS_ERR(vp->dclk_rst))
+			return dev_err_probe(vop2->dev, PTR_ERR(vp->dclk_rst),
+					     "failed to get dclk reset\n");
 
 		vp->dclk = devm_clk_get(vop2->dev, clk_name);
-		if (IS_ERR(vp->dclk)) {
-			DRM_DEV_ERROR(vop2->dev, "failed to get %s\n", clk_name);
-			return PTR_ERR(vp->dclk);
-		}
+		if (IS_ERR(vp->dclk))
+			return dev_err_probe(vop2->dev, PTR_ERR(vp->dclk),
+					     "failed to get %s\n", clk_name);
 
 		snprintf(clk_name, sizeof(clk_name), "dclk_src_vp%d", vp->id);
 		vp->dclk_parent = devm_clk_get_optional(vop2->dev, clk_name);
-		if (IS_ERR(vp->dclk_parent)) {
-			DRM_DEV_ERROR(vop2->dev, "failed to get %s\n", clk_name);
-			return PTR_ERR(vp->dclk_parent);
-		}
+		if (IS_ERR(vp->dclk_parent))
+			return dev_err_probe(vop2->dev, PTR_ERR(vp->dclk_parent),
+					     "failed to get %s\n", clk_name);
 
 		crtc = &vp->rockchip_crtc.crtc;
 
 		port = of_graph_get_port_by_id(dev->of_node, i);
-		if (!port) {
-			DRM_DEV_ERROR(vop2->dev, "no port node found for video_port%d\n", i);
-			return -ENOENT;
-		}
+		if (!port)
+			return dev_err_probe(vop2->dev, -ENOENT,
+					     "no port node found for video_port%d\n", i);
 		crtc->port = port;
 		of_property_read_u32(port, "cursor-win-id", &vp->cursor_win_id);
 
@@ -18874,10 +18874,9 @@ static int vop2_create_crtc(struct vop2 *vop2, uint8_t enabled_vp_mask)
 
 		ret = drm_crtc_init_with_planes(drm_dev, crtc, primary, cursor, &vop2_crtc_funcs,
 						"video_port%d", vp->id);
-		if (ret) {
-			DRM_DEV_ERROR(vop2->dev, "crtc init for video_port%d failed\n", i);
-			return ret;
-		}
+		if (ret)
+			return dev_err_probe(vop2->dev, ret,
+					     "crtc init for video_port%d failed\n", i);
 
 		drm_crtc_helper_add(crtc, &vop2_crtc_helper_funcs);
 
@@ -19898,10 +19897,9 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 		return ret;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "regs");
-	if (!res) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get vop2 register byname\n");
-		return -EINVAL;
-	}
+	if (!res)
+		return dev_err_probe(vop2->dev, -EINVAL,
+				     "failed to get vop2 register byname\n");
 
 	vop2->base_res.regs = devm_ioremap_resource(dev, res);
 	if (IS_ERR(vop2->base_res.regs))
@@ -19948,61 +19946,52 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 	vop2->ioc_grf = syscon_regmap_lookup_by_phandle(dev->of_node, "rockchip,ioc-grf");
 
 	vop2->hclk = devm_clk_get(vop2->dev, "hclk_vop");
-	if (IS_ERR(vop2->hclk)) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get hclk source\n");
-		return PTR_ERR(vop2->hclk);
-	}
+	if (IS_ERR(vop2->hclk))
+		return dev_err_probe(vop2->dev, PTR_ERR(vop2->hclk),
+				     "failed to get hclk source\n");
 	vop2->aclk = devm_clk_get(vop2->dev, "aclk_vop");
-	if (IS_ERR(vop2->aclk)) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get aclk source\n");
-		return PTR_ERR(vop2->aclk);
-	}
+	if (IS_ERR(vop2->aclk))
+		return dev_err_probe(vop2->dev, PTR_ERR(vop2->aclk),
+				     "failed to get aclk source\n");
 
 	vop2->pclk = devm_clk_get_optional(vop2->dev, "pclk_vop");
-	if (IS_ERR(vop2->pclk)) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get pclk source\n");
-		return PTR_ERR(vop2->pclk);
-	}
+	if (IS_ERR(vop2->pclk))
+		return dev_err_probe(vop2->dev, PTR_ERR(vop2->pclk),
+				     "failed to get pclk source\n");
 
 	vop2->aclk_dovi = devm_clk_get_optional(vop2->dev, "aclk_dovi");
-	if (IS_ERR(vop2->aclk_dovi)) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get aclk dovi source\n");
-		return PTR_ERR(vop2->aclk_dovi);
-	}
+	if (IS_ERR(vop2->aclk_dovi))
+		return dev_err_probe(vop2->dev, PTR_ERR(vop2->aclk_dovi),
+				     "failed to get aclk dovi source\n");
 
 	vop2->aclk_div2_src = devm_clk_get_optional(vop2->dev, "aclk_vop_div2_src");
-	if (IS_ERR(vop2->aclk_div2_src)) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get aclk div2 src\n");
-		return PTR_ERR(vop2->aclk_div2_src);
-	}
+	if (IS_ERR(vop2->aclk_div2_src))
+		return dev_err_probe(vop2->dev, PTR_ERR(vop2->aclk_div2_src),
+				     "failed to get aclk div2 src\n");
 
 	vop2->aclk_root = devm_clk_get_optional(vop2->dev, "aclk_vop_root");
-	if (IS_ERR(vop2->aclk_root)) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get aclk vop root\n");
-		return PTR_ERR(vop2->aclk_root);
-	}
+	if (IS_ERR(vop2->aclk_root))
+		return dev_err_probe(vop2->dev, PTR_ERR(vop2->aclk_root),
+				     "failed to get aclk vop root\n");
 
 	vop2->ahb_rst = devm_reset_control_get_optional(vop2->dev, "ahb");
-	if (IS_ERR(vop2->ahb_rst)) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get ahb reset\n");
-		return PTR_ERR(vop2->ahb_rst);
-	}
+	if (IS_ERR(vop2->ahb_rst))
+		return dev_err_probe(vop2->dev, PTR_ERR(vop2->ahb_rst),
+				     "failed to get ahb reset\n");
 
 	vop2->axi_rst = devm_reset_control_get_optional(vop2->dev, "axi");
-	if (IS_ERR(vop2->axi_rst)) {
-		DRM_DEV_ERROR(vop2->dev, "failed to get axi reset\n");
-		return PTR_ERR(vop2->axi_rst);
-	}
+	if (IS_ERR(vop2->axi_rst))
+		return dev_err_probe(vop2->dev, PTR_ERR(vop2->axi_rst),
+				     "failed to get axi reset\n");
 
 	vop2->csu_aclk = rockchip_csu_get(dev, "aclk");
 	if (IS_ERR(vop2->csu_aclk))
 		vop2->csu_aclk = NULL;
 
 	vop2->irq = platform_get_irq(pdev, 0);
-	if (vop2->irq < 0) {
-		DRM_DEV_ERROR(dev, "cannot find irq for vop2\n");
-		return vop2->irq;
-	}
+	if (vop2->irq < 0)
+		return dev_err_probe(dev, vop2->irq,
+				     "cannot find irq for vop2\n");
 
 	vop_out_node = of_get_child_by_name(dev->of_node, "ports");
 	if (vop_out_node) {
@@ -20035,10 +20024,9 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 			vop2->vps[vp_id].xmirror_en = of_property_read_bool(child, "xmirror-enable");
 
 			ret = of_clk_set_defaults(child, false);
-			if (ret) {
-				DRM_DEV_ERROR(dev, "Failed to set clock defaults %d\n", ret);
-				return ret;
-			}
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "Failed to set clock defaults %d\n", ret);
 
 			mcu_timing_node = of_get_child_by_name(child, "mcu-timing");
 			if (mcu_timing_node) {
@@ -20102,8 +20090,8 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 	vop2_dsc_data_init(vop2);
 
 	registered_num_crtcs = vop2_create_crtc(vop2, enabled_vp_mask);
-	if (registered_num_crtcs <= 0)
-		return -ENODEV;
+	if (registered_num_crtcs < 0)
+		return registered_num_crtcs;
 
 	ret = vop2_gamma_init(vop2);
 	if (ret)
@@ -20156,10 +20144,9 @@ static int vop2_bind(struct device *dev, struct device *master, void *data)
 			}
 
 			ret = devm_request_irq(dev, vp->irq, vop3_vp_isr, IRQF_SHARED, dev_name(dev), vp);
-			if (ret) {
-				DRM_DEV_ERROR(dev, "request irq for vop2 vp%d failed\n", vp->id);
-				return ret;
-			}
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "request irq for vop2 vp%d failed\n", vp->id);
 		}
 	}
 

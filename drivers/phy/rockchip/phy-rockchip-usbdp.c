@@ -174,7 +174,8 @@ struct rk_udphy {
 
 	/* PHY status management */
 	bool flip;
-	bool mode_change;
+	bool phy_needs_reinit;
+	bool phy_powered;
 	u8 mode;
 	u8 status;
 
@@ -188,13 +189,13 @@ struct rk_udphy {
 	u32 dp_lane_sel[4];
 	u32 dp_aux_dout_sel;
 	u32 dp_aux_din_sel;
-	bool dp_sink_hpd_sel;
-	bool dp_sink_hpd_cfg;
 	unsigned int link_rate;
 	unsigned int lanes;
 	u8 bw;
 	int id;
 
+	bool dp_sink_hpd_sel;
+	bool dp_sink_hpd_cfg;
 	bool dp_hpd_disabled;
 	bool dp_in_use;
 	int dp_lanes;
@@ -437,11 +438,14 @@ static int rk_udphy_clk_init(struct rk_udphy *udphy, struct device *dev)
 	int i;
 
 	udphy->num_clks = devm_clk_bulk_get_all(dev, &udphy->clks);
-	if (udphy->num_clks < 1)
-		return -ENODEV;
+	if (udphy->num_clks < 0)
+		return udphy->num_clks;
 
 	/* used for configure phy reference clock frequency */
 	for (i = 0; i < udphy->num_clks; i++) {
+		if (!udphy->clks[i].id)
+			continue;
+
 		if (!strncmp(udphy->clks[i].id, "refclk", 6)) {
 			udphy->refclk = udphy->clks[i].clk;
 			break;
@@ -457,11 +461,6 @@ static int rk_udphy_clk_init(struct rk_udphy *udphy, struct device *dev)
 static int rk_udphy_reset_assert_all(struct rk_udphy *udphy)
 {
 	return reset_control_bulk_assert(udphy->num_rsts, udphy->rsts);
-}
-
-static int rk_udphy_reset_deassert_all(struct rk_udphy *udphy)
-{
-	return reset_control_bulk_deassert(udphy->num_rsts, udphy->rsts);
 }
 
 static int rk_udphy_reset_deassert(struct rk_udphy *udphy, char *name)
@@ -562,8 +561,8 @@ static void rk_udphy_dplane_select(struct rk_udphy *udphy)
 
 	switch (udphy->dp_lanes) {
 	case 4:
-		value |= 2 << udphy->dp_lane_sel[2] * 2;
 		value |= 3 << udphy->dp_lane_sel[3] * 2;
+		value |= 2 << udphy->dp_lane_sel[2] * 2;
 		fallthrough;
 
 	case 2:
@@ -624,6 +623,15 @@ static void rk_udphy_dp_hpd_event_trigger(struct rk_udphy *udphy, bool hpd)
 	rk_udphy_grfreg_write(udphy->vogrf, &cfg->vogrfcfg[udphy->id].hpd_trigger, hpd);
 }
 
+static void rk_udphy_mode_set(struct rk_udphy *udphy, u8 mode)
+{
+	if (udphy->mode == mode)
+		return;
+
+	udphy->phy_needs_reinit = true;
+	udphy->mode = mode;
+}
+
 static void rk_udphy_set_typec_default_mapping(struct rk_udphy *udphy)
 {
 	if (udphy->flip) {
@@ -654,7 +662,7 @@ static void rk_udphy_set_typec_default_mapping(struct rk_udphy *udphy)
 		gpiod_set_value_cansleep(udphy->sbu2_dc_gpio, 1);
 	}
 
-	udphy->mode = UDPHY_MODE_DP_USB;
+	rk_udphy_mode_set(udphy, UDPHY_MODE_DP_USB);
 	udphy->dp_lanes = 2;
 }
 
@@ -673,7 +681,10 @@ static int rk_udphy_orien_sw_set(struct typec_switch_dev *sw,
 		goto unlock_ret;
 	}
 
-	udphy->flip = (orien == TYPEC_ORIENTATION_REVERSE) ? true : false;
+	if (udphy->flip != (orien == TYPEC_ORIENTATION_REVERSE)) {
+		udphy->flip = orien == TYPEC_ORIENTATION_REVERSE;
+		udphy->phy_needs_reinit = true;
+	}
 	rk_udphy_set_typec_default_mapping(udphy);
 	rk_udphy_usb_bvalid_enable(udphy, true);
 
@@ -785,6 +796,8 @@ static int rk_udphy_status_check(struct rk_udphy *udphy)
 		if (ret) {
 			rk_udphy_u3_port_disable(udphy, true);
 			dev_warn(udphy->dev, "disable u3 port because udphy not ready\n");
+		} else if (!udphy->hs) {
+			rk_udphy_u3_port_disable(udphy, false);
 		}
 	}
 
@@ -803,8 +816,12 @@ static int rk_udphy_init(struct rk_udphy *udphy)
 	/* Step 1: power on pma and deassert apb rstn */
 	rk_udphy_grfreg_write(udphy->udphygrf, &cfg->grfcfg.low_pwrn, true);
 
-	rk_udphy_reset_deassert(udphy, "pma_apb");
-	rk_udphy_reset_deassert(udphy, "pcs_apb");
+	ret = rk_udphy_reset_deassert(udphy, "pma_apb");
+	if (ret)
+		goto assert_resets;
+	ret = rk_udphy_reset_deassert(udphy, "pcs_apb");
+	if (ret)
+		goto assert_resets;
 
 	/* Step 2: set init sequence and phy refclk */
 	ret = regmap_multi_reg_write(udphy->pma_regmap, rk_udphy_init_sequence,
@@ -840,8 +857,11 @@ static int rk_udphy_init(struct rk_udphy *udphy)
 			   FIELD_PREP(CMN_DP_LANE_EN_ALL, 0));
 
 	/* Step 4: deassert init rstn and wait for 200ns from datasheet */
-	if (udphy->mode & UDPHY_MODE_USB)
-		rk_udphy_reset_deassert(udphy, "init");
+	if (udphy->mode & UDPHY_MODE_USB) {
+		ret = rk_udphy_reset_deassert(udphy, "init");
+		if (ret)
+			goto assert_resets;
+	}
 
 	if (udphy->mode & UDPHY_MODE_DP) {
 		regmap_update_bits(udphy->pma_regmap, CMN_DP_RSTN_OFFSET,
@@ -853,8 +873,13 @@ static int rk_udphy_init(struct rk_udphy *udphy)
 
 	/*  Step 5: deassert cmn/lane rstn */
 	if (udphy->mode & UDPHY_MODE_USB) {
-		rk_udphy_reset_deassert(udphy, "cmn");
-		rk_udphy_reset_deassert(udphy, "lane");
+		ret = rk_udphy_reset_deassert(udphy, "cmn");
+		if (ret)
+			goto assert_resets;
+
+		ret = rk_udphy_reset_deassert(udphy, "lane");
+		if (ret)
+			goto assert_resets;
 	}
 
 	/*  Step 6: wait for lock done of pll */
@@ -988,30 +1013,9 @@ static int rk_udphy_parse_lane_mux_data(struct rk_udphy *udphy)
 	udphy->dp_lanes = num_lanes;
 	if (num_lanes == 1 || num_lanes == 2) {
 		udphy->mode |= UDPHY_MODE_USB;
-		udphy->flip = (udphy->lane_mux_sel[0] == PHY_LANE_MUX_DP);
+		udphy->flip = (udphy->lane_mux_sel[0] == PHY_LANE_MUX_DP) ||
+			      (udphy->lane_mux_sel[1] == PHY_LANE_MUX_DP);
 	}
-
-	return 0;
-}
-
-static int rk_udphy_get_initial_status(struct rk_udphy *udphy)
-{
-	int ret;
-	u32 value;
-
-	ret = clk_bulk_prepare_enable(udphy->num_clks, udphy->clks);
-	if (ret) {
-		dev_err(udphy->dev, "failed to enable clk\n");
-		return ret;
-	}
-
-	rk_udphy_reset_deassert_all(udphy);
-
-	regmap_read(udphy->pma_regmap, CMN_LANE_MUX_AND_EN_OFFSET, &value);
-	if (FIELD_GET(CMN_DP_LANE_MUX_ALL, value) && FIELD_GET(CMN_DP_LANE_EN_ALL, value))
-		udphy->status = UDPHY_MODE_DP;
-	else
-		rk_udphy_disable(udphy);
 
 	return 0;
 }
@@ -1082,28 +1086,20 @@ static int rk_udphy_power_on(struct rk_udphy *udphy, u8 mode)
 		return 0;
 	}
 
-	if (udphy->status == UDPHY_MODE_NONE) {
-		udphy->mode_change = false;
-		ret = rk_udphy_setup(udphy);
-		if (ret)
-			return ret;
-	} else if (udphy->mode_change) {
-		udphy->mode_change = false;
-		udphy->status = UDPHY_MODE_NONE;
-
-		/*
-		 * For DP 4xlanes + USB2 only scenario, it needs to
-		 * select utmi clock from the USB2 PHY for the USB
-		 * controller source clock, then it can safely disable
-		 * the USBDP PHY later to reconfigure lanes for DP.
-		 */
-		if (udphy->mode == UDPHY_MODE_DP)
-			rk_udphy_u3_port_disable(udphy, true);
-
+	if (udphy->phy_powered && udphy->phy_needs_reinit) {
+		rk_udphy_u3_port_disable(udphy, true);
+		udelay(10);
 		rk_udphy_disable(udphy);
+		udphy->phy_powered = false;
+	}
+
+	if (!udphy->phy_powered) {
 		ret = rk_udphy_setup(udphy);
 		if (ret)
 			return ret;
+
+		udphy->phy_powered = true;
+		udphy->phy_needs_reinit = false;
 	}
 
 	udphy->status |= mode;
@@ -1113,18 +1109,15 @@ static int rk_udphy_power_on(struct rk_udphy *udphy, u8 mode)
 
 static void rk_udphy_power_off(struct rk_udphy *udphy, u8 mode)
 {
-	if (!(udphy->mode & mode)) {
-		dev_info(udphy->dev, "mode 0x%02x is not support\n", mode);
-		return;
-	}
-
-	if (!udphy->status)
+	if (!(udphy->status & mode))
 		return;
 
+	/* A mux event can change mode before the old consumer powers off. */
 	udphy->status &= ~mode;
-
-	if (udphy->status == UDPHY_MODE_NONE)
+	if (!udphy->status && udphy->phy_powered) {
 		rk_udphy_disable(udphy);
+		udphy->phy_powered = false;
+	}
 }
 
 static int rk_udphy_dp_phy_init(struct phy *phy)
@@ -1160,10 +1153,12 @@ static int rk_udphy_dp_phy_power_on(struct phy *phy)
 	phy_set_bus_width(phy, udphy->dp_lanes);
 
 	ret = rk_udphy_power_on(udphy, UDPHY_MODE_DP);
-	if (ret)
+	if (ret || !(udphy->mode & UDPHY_MODE_DP))
 		goto unlock;
 
 	rk_udphy_dplane_enable(udphy, udphy->dp_lanes);
+
+	rk_udphy_dplane_select(udphy);
 
 unlock:
 	mutex_unlock(&udphy->mutex);
@@ -1181,7 +1176,8 @@ static int rk_udphy_dp_phy_power_off(struct phy *phy)
 	struct rk_udphy *udphy = phy_get_drvdata(phy);
 
 	mutex_lock(&udphy->mutex);
-	rk_udphy_dplane_enable(udphy, 0);
+	if (udphy->phy_powered && (udphy->status & UDPHY_MODE_DP))
+		rk_udphy_dplane_enable(udphy, 0);
 	rk_udphy_power_off(udphy, UDPHY_MODE_DP);
 	mutex_unlock(&udphy->mutex);
 
@@ -1231,6 +1227,9 @@ static u32 rk_udphy_dp_get_max_link_rate(struct rk_udphy *udphy, struct device_n
 static int rk_udphy_dp_phy_verify_lanes(struct rk_udphy *udphy,
 					struct phy_configure_opts_dp *dp)
 {
+	if (dp->lanes > udphy->dp_lanes)
+		return -EINVAL;
+
 	switch (dp->lanes) {
 	case 1:
 	case 2:
@@ -1304,6 +1303,8 @@ static int rk_udphy_dp_phy_configure(struct phy *phy,
 	struct phy_configure_opts_dp *dp = &opts->dp;
 	u32 i, val, lane;
 	int ret;
+
+	guard(mutex)(&udphy->mutex);
 
 	if (dp->set_rate) {
 		ret = rk_udphy_dp_phy_verify_link_rate(udphy, dp);
@@ -1402,6 +1403,8 @@ static int rk_udphy_dp_phy_set_mode(struct phy *phy,
 {
 	struct rk_udphy *udphy = phy_get_drvdata(phy);
 
+	guard(mutex)(&udphy->mutex);
+
 	switch (submode) {
 	case 0:
 		rk_udphy_dpaux_select(udphy);
@@ -1436,8 +1439,6 @@ static int rk_udphy_usb3_phy_init(struct phy *phy)
 	if (!(udphy->mode & UDPHY_MODE_USB) || udphy->hs) {
 		rk_udphy_u3_port_disable(udphy, true);
 		goto unlock;
-	} else {
-		rk_udphy_u3_port_disable(udphy, false);
 	}
 
 	ret = rk_udphy_power_on(udphy, UDPHY_MODE_USB);
@@ -1452,13 +1453,7 @@ static int rk_udphy_usb3_phy_exit(struct phy *phy)
 	struct rk_udphy *udphy = phy_get_drvdata(phy);
 
 	mutex_lock(&udphy->mutex);
-	/* DP only or high-speed */
-	if (!(udphy->mode & UDPHY_MODE_USB) || udphy->hs)
-		goto unlock;
-
 	rk_udphy_power_off(udphy, UDPHY_MODE_USB);
-
-unlock:
 	mutex_unlock(&udphy->mutex);
 	return 0;
 }
@@ -1469,11 +1464,28 @@ static const struct phy_ops rk_udphy_usb3_phy_ops = {
 	.owner		= THIS_MODULE,
 };
 
+static bool rk_udphy_is_supported_mode(struct typec_mux_state *state)
+{
+	/* Handle Safe State and USB State */
+	if (state->mode < TYPEC_STATE_MODAL)
+		return true;
+
+	/* Handle DP AltMode */
+	if (state->alt && state->alt->svid == USB_TYPEC_DP_SID)
+		return true;
+
+	return false;
+}
+
 static int rk_udphy_typec_mux_set(struct typec_mux_dev *mux,
 				  struct typec_mux_state *state)
 {
 	struct rk_udphy *udphy = typec_mux_get_drvdata(mux);
 	u8 mode;
+
+	/* Ignore mux events not involving USB or DP */
+	if (!rk_udphy_is_supported_mode(state))
+		return 0;
 
 	mutex_lock(&udphy->mutex);
 
@@ -1506,6 +1518,8 @@ static int rk_udphy_typec_mux_set(struct typec_mux_dev *mux,
 		break;
 	}
 
+	rk_udphy_mode_set(udphy, mode);
+
 	if (state->alt && state->alt->svid == USB_TYPEC_DP_SID) {
 		struct typec_displayport_data *data = state->data;
 
@@ -1520,10 +1534,6 @@ static int rk_udphy_typec_mux_set(struct typec_mux_dev *mux,
 			usleep_range(750, 800);
 			rk_udphy_dp_hpd_event_trigger(udphy, true);
 		} else if (data->status & DP_STATUS_HPD_STATE) {
-			if (udphy->mode != mode) {
-				udphy->mode = mode;
-				udphy->mode_change = true;
-			}
 			rk_udphy_dp_hpd_event_trigger(udphy, true);
 		} else {
 			rk_udphy_dp_hpd_event_trigger(udphy, false);
@@ -1627,10 +1637,6 @@ static int rk_udphy_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = rk_udphy_get_initial_status(udphy);
-	if (ret)
-		return ret;
-
 	mutex_init(&udphy->mutex);
 	platform_set_drvdata(pdev, udphy);
 
@@ -1674,6 +1680,8 @@ static int rk_udphy_probe(struct platform_device *pdev)
 static int __maybe_unused rk_udphy_resume(struct device *dev)
 {
 	struct rk_udphy *udphy = dev_get_drvdata(dev);
+
+	guard(mutex)(&udphy->mutex);
 
 	if (udphy->dp_sink_hpd_sel)
 		rk_udphy_dp_hpd_event_trigger(udphy, udphy->dp_sink_hpd_cfg);

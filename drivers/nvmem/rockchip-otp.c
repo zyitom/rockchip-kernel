@@ -13,6 +13,7 @@
 #include <linux/io.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/nvmem-provider.h>
 #include <linux/reset.h>
 #include <linux/rockchip/cpu.h>
@@ -194,12 +195,14 @@ struct rockchip_data {
 struct rockchip_otp {
 	struct device *dev;
 	void __iomem *base;
-	struct clk_bulk_data *clks;
 	struct reset_control *rst;
 	const struct rockchip_data *data;
 	struct nvmem_config *config;
 	struct hwspinlock *hwlock;
 	DECLARE_BITMAP(wp_mask, ROCKCHIP_OTP_WP_MASK_NBITS);
+	/* Serializes access to the OTP controller state machine */
+	struct mutex mutex;
+	struct clk_bulk_data clks[];
 };
 
 static int rockchip_otp_reset(struct rockchip_otp *otp)
@@ -861,10 +864,12 @@ static int rockchip_otp_read(void *context, unsigned int offset,
 	if (!otp->data || !otp->data->reg_read)
 		return -EINVAL;
 
+	mutex_lock(&otp->mutex);
+
 	ret = clk_bulk_prepare_enable(otp->data->num_clks, otp->clks);
 	if (ret < 0) {
 		dev_err(otp->dev, "failed to prepare/enable clks\n");
-		return ret;
+		goto unlock;
 	}
 
 	ret = rockchip_otp_lock(otp);
@@ -874,6 +879,9 @@ static int rockchip_otp_read(void *context, unsigned int offset,
 	}
 
 	clk_bulk_disable_unprepare(otp->data->num_clks, otp->clks);
+
+unlock:
+	mutex_unlock(&otp->mutex);
 
 	return ret;
 }
@@ -890,10 +898,12 @@ static int rockchip_otp_write(void *context, unsigned int offset, void *val,
 	if (rockchip_otp_wr_magic != ROCKCHIP_OTP_WR_MAGIC)
 		return -EINVAL;
 
+	mutex_lock(&otp->mutex);
+
 	ret = clk_bulk_prepare_enable(otp->data->num_clks, otp->clks);
 	if (ret < 0) {
 		dev_err(otp->dev, "failed to prepare/enable clks\n");
-		return ret;
+		goto unlock;
 	}
 
 	ret = rockchip_otp_lock(otp);
@@ -904,6 +914,9 @@ static int rockchip_otp_write(void *context, unsigned int offset, void *val,
 	}
 
 	clk_bulk_disable_unprepare(otp->data->num_clks, otp->clks);
+
+unlock:
+	mutex_unlock(&otp->mutex);
 
 	return ret;
 }
@@ -1150,13 +1163,18 @@ static int rockchip_otp_probe(struct platform_device *pdev)
 	if (soc_is_px30s() || soc_is_rk3308bs())
 		data = &px30s_data;
 
-	otp = devm_kzalloc(&pdev->dev, sizeof(struct rockchip_otp),
+	otp = devm_kzalloc(&pdev->dev, struct_size(otp, clks, data->num_clks),
 			   GFP_KERNEL);
 	if (!otp)
 		return -ENOMEM;
 
 	otp->data = data;
 	otp->dev = dev;
+
+	ret = devm_mutex_init(dev, &otp->mutex);
+	if (ret)
+		return ret;
+
 	otp->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(otp->base))
 		return dev_err_probe(dev, PTR_ERR(otp->base),
@@ -1165,12 +1183,6 @@ static int rockchip_otp_probe(struct platform_device *pdev)
 	ret = of_hwspin_lock_get_id(dev->of_node, 0);
 	if (ret >= 0)
 		otp->hwlock = devm_hwspin_lock_request_specific(dev, ret);
-
-	otp->clks = devm_kcalloc(dev, data->num_clks, sizeof(*otp->clks),
-				 GFP_KERNEL);
-	if (!otp->clks)
-		return -ENOMEM;
-
 	for (i = 0; i < data->num_clks; ++i)
 		otp->clks[i].id = data->clks[i];
 

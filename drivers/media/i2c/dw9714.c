@@ -6,6 +6,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
@@ -96,6 +97,7 @@ struct dw9714_device {
 	struct rk_cam_vcm_cfg vcm_cfg;
 
 	struct gpio_desc *xsd_gpio;
+	struct gpio_desc *powerdown_gpio;
 	struct regulator *supply;
 	struct i2c_client *client;
 	bool power_on;
@@ -1054,10 +1056,14 @@ static int dw9714_set_power(struct dw9714_device *dw9714, bool on)
 			dev_err(&client->dev, "Failed to enable regulator\n");
 			goto unlock_and_return;
 		}
+		gpiod_set_value_cansleep(dw9714->powerdown_gpio, 0);
+		usleep_range(12000, 14000);
 		dw9714->power_on = true;
 	} else {
+		gpiod_set_value_cansleep(dw9714->powerdown_gpio, 1);
 		ret = regulator_disable(dw9714->supply);
 		if (ret < 0) {
+			gpiod_set_value_cansleep(dw9714->powerdown_gpio, 0);
 			dev_err(&client->dev, "Failed to disable regulator\n");
 			goto unlock_and_return;
 		}
@@ -1246,6 +1252,12 @@ static int dw9714_parse_dt_property(struct i2c_client *client,
 			OF_CAMERA_VCMDRV_NRC_TIME);
 	}
 
+	dev_vcm->powerdown_gpio = devm_gpiod_get_optional(&client->dev, "powerdown",
+							 GPIOD_OUT_HIGH);
+	if (IS_ERR(dev_vcm->powerdown_gpio))
+		return dev_err_probe(&client->dev, PTR_ERR(dev_vcm->powerdown_gpio),
+				     "could not get powerdown GPIO\n");
+
 	dev_vcm->xsd_gpio = devm_gpiod_get(&client->dev, "xsd", GPIOD_OUT_HIGH);
 	if (IS_ERR(dev_vcm->xsd_gpio))
 		dev_warn(&client->dev, "Failed to get xsd-gpios\n");
@@ -1374,6 +1386,8 @@ static void dw9714_remove(struct i2c_client *client)
 
 	remove_sysfs_interfaces(&client->dev);
 	pm_runtime_disable(&client->dev);
+	dw9714_set_power(dw9714_dev, false);
+	pm_runtime_set_suspended(&client->dev);
 	dw9714_subdev_cleanup(dw9714_dev);
 }
 
@@ -1383,8 +1397,7 @@ static int __maybe_unused dw9714_vcm_suspend(struct device *dev)
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct dw9714_device *dev_vcm = sd_to_dw9714_vcm(sd);
 
-	dw9714_set_power(dev_vcm, false);
-	return 0;
+	return dw9714_set_power(dev_vcm, false);
 }
 
 static int __maybe_unused dw9714_vcm_resume(struct device *dev)
@@ -1393,8 +1406,7 @@ static int __maybe_unused dw9714_vcm_resume(struct device *dev)
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct dw9714_device *dev_vcm = sd_to_dw9714_vcm(sd);
 
-	dw9714_set_power(dev_vcm, true);
-	return 0;
+	return dw9714_set_power(dev_vcm, true);
 }
 
 static const struct i2c_device_id dw9714_id_table[] = {

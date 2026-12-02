@@ -1708,25 +1708,27 @@ static int rockchip_i2s_tdm_mclk_reparent(struct rk_i2s_tdm_dev *i2s_tdm)
 
 static int rockchip_i2s_tdm_set_mclk(struct rk_i2s_tdm_dev *i2s_tdm,
 				     struct snd_pcm_substream *substream,
-				     struct clk **mclk)
+				     unsigned int rate, struct clk **mclk)
 {
+	unsigned int tx_freq = i2s_tdm->mclk_tx_freq ?: rate * DEFAULT_MCLK_FS;
+	unsigned int rx_freq = i2s_tdm->mclk_rx_freq ?: rate * DEFAULT_MCLK_FS;
 	unsigned int mclk_freq;
 	int ret;
 
 	if (i2s_tdm->clk_trcm) {
-		if (i2s_tdm->mclk_tx_freq != i2s_tdm->mclk_rx_freq) {
+		if (tx_freq != rx_freq) {
 			dev_err(i2s_tdm->dev,
 				"clk_trcm, tx: %d and rx: %d should be the same\n",
-				i2s_tdm->mclk_tx_freq,
-				i2s_tdm->mclk_rx_freq);
+				tx_freq,
+				rx_freq);
 			return -EINVAL;
 		}
 
-		ret = clk_set_rate(i2s_tdm->mclk_tx, i2s_tdm->mclk_tx_freq);
+		ret = clk_set_rate(i2s_tdm->mclk_tx, tx_freq);
 		if (ret)
 			return ret;
 
-		ret = clk_set_rate(i2s_tdm->mclk_rx, i2s_tdm->mclk_rx_freq);
+		ret = clk_set_rate(i2s_tdm->mclk_rx, rx_freq);
 		if (ret)
 			return ret;
 
@@ -1739,10 +1741,10 @@ static int rockchip_i2s_tdm_set_mclk(struct rk_i2s_tdm_dev *i2s_tdm,
 	} else {
 		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 			*mclk = i2s_tdm->mclk_tx;
-			mclk_freq = i2s_tdm->mclk_tx_freq;
+			mclk_freq = tx_freq;
 		} else {
 			*mclk = i2s_tdm->mclk_rx;
-			mclk_freq = i2s_tdm->mclk_rx_freq;
+			mclk_freq = rx_freq;
 		}
 
 		ret = clk_set_rate(*mclk, mclk_freq);
@@ -2033,7 +2035,7 @@ static int rockchip_i2s_tdm_hw_params(struct snd_pcm_substream *substream,
 		rockchip_i2s_tdm_calibrate_mclk(i2s_tdm, substream,
 						params_rate(params));
 
-	ret = rockchip_i2s_tdm_set_mclk(i2s_tdm, substream, &mclk);
+	ret = rockchip_i2s_tdm_set_mclk(i2s_tdm, substream, params_rate(params), &mclk);
 	if (ret)
 		return ret;
 

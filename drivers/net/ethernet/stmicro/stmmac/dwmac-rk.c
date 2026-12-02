@@ -3181,98 +3181,49 @@ static int rk_gmac_csu_init(struct plat_stmmacenet_data *plat)
 
 static int gmac_clk_enable(struct rk_priv_data *bsp_priv, bool enable)
 {
-	int phy_iface = bsp_priv->phy_iface;
+	bool rmii = bsp_priv->phy_iface == PHY_INTERFACE_MODE_RMII;
+	struct clk_bulk_data clocks[] = {
+		{ .clk = rmii ? bsp_priv->mac_clk_rx : NULL },
+		{ .clk = rmii ? bsp_priv->clk_mac_ref : NULL },
+		{ .clk = rmii ? bsp_priv->clk_mac_refout : NULL },
+		{ .clk = bsp_priv->clk_phy },
+		{ .clk = bsp_priv->aclk_mac },
+		{ .clk = bsp_priv->pclk_mac },
+		{ .clk = bsp_priv->mac_clk_tx },
+		{ .clk = bsp_priv->clk_mac_speed },
+		{ .clk = bsp_priv->pclk_xpcs },
+		{ .clk = bsp_priv->clk_xpcs_eee },
+	};
+	int i, ret;
+
+	if (bsp_priv->clk_enabled == enable)
+		return 0;
+
+	/* A board may omit clocks for interfaces it does not use. */
+	for (i = 0; i < ARRAY_SIZE(clocks); i++)
+		if (IS_ERR(clocks[i].clk))
+			clocks[i].clk = NULL;
 
 	if (enable) {
-		if (!bsp_priv->clk_enabled) {
-			if (phy_iface == PHY_INTERFACE_MODE_RMII) {
-				if (!IS_ERR(bsp_priv->mac_clk_rx))
-					clk_prepare_enable(
-						bsp_priv->mac_clk_rx);
-
-				if (!IS_ERR(bsp_priv->clk_mac_ref))
-					clk_prepare_enable(
-						bsp_priv->clk_mac_ref);
-
-				if (!IS_ERR(bsp_priv->clk_mac_refout))
-					clk_prepare_enable(
-						bsp_priv->clk_mac_refout);
-			}
-
-			if (!IS_ERR(bsp_priv->clk_phy))
-				clk_prepare_enable(bsp_priv->clk_phy);
-
-			if (!IS_ERR(bsp_priv->aclk_mac))
-				clk_prepare_enable(bsp_priv->aclk_mac);
-
-			if (!IS_ERR(bsp_priv->pclk_mac))
-				clk_prepare_enable(bsp_priv->pclk_mac);
-
-			if (!IS_ERR(bsp_priv->mac_clk_tx))
-				clk_prepare_enable(bsp_priv->mac_clk_tx);
-
-			if (!IS_ERR(bsp_priv->clk_mac_speed))
-				clk_prepare_enable(bsp_priv->clk_mac_speed);
-
-			if (!IS_ERR(bsp_priv->pclk_xpcs))
-				clk_prepare_enable(bsp_priv->pclk_xpcs);
-
-			if (!IS_ERR(bsp_priv->clk_xpcs_eee))
-				clk_prepare_enable(bsp_priv->clk_xpcs_eee);
-
-			if (bsp_priv->ops && bsp_priv->ops->set_clock_selection)
-				bsp_priv->ops->set_clock_selection(bsp_priv,
-					       bsp_priv->clock_input, true);
-
-			rockchip_csu_disable(bsp_priv->csu_aclk);
-			rockchip_csu_disable(bsp_priv->csu_pclk);
-
-			/**
-			 * if (!IS_ERR(bsp_priv->clk_mac))
-			 *	clk_prepare_enable(bsp_priv->clk_mac);
-			 */
-			usleep_range(100, 200);
-			bsp_priv->clk_enabled = true;
-		}
-	} else {
-		if (bsp_priv->clk_enabled) {
-			if (bsp_priv->ops && bsp_priv->ops->set_clock_selection)
-				bsp_priv->ops->set_clock_selection(bsp_priv,
-					      bsp_priv->clock_input, false);
-
-			if (phy_iface == PHY_INTERFACE_MODE_RMII) {
-				clk_disable_unprepare(bsp_priv->mac_clk_rx);
-
-				clk_disable_unprepare(bsp_priv->clk_mac_ref);
-
-				clk_disable_unprepare(bsp_priv->clk_mac_refout);
-			}
-
-			clk_disable_unprepare(bsp_priv->clk_phy);
-
-			clk_disable_unprepare(bsp_priv->aclk_mac);
-
-			clk_disable_unprepare(bsp_priv->pclk_mac);
-
-			clk_disable_unprepare(bsp_priv->mac_clk_tx);
-
-			clk_disable_unprepare(bsp_priv->clk_mac_speed);
-
-			clk_disable_unprepare(bsp_priv->pclk_xpcs);
-
-			clk_disable_unprepare(bsp_priv->clk_xpcs_eee);
-
-			rockchip_csu_enable(bsp_priv->csu_aclk);
-			rockchip_csu_enable(bsp_priv->csu_pclk);
-
-			/**
-			 * if (!IS_ERR(bsp_priv->clk_mac))
-			 *	clk_disable_unprepare(bsp_priv->clk_mac);
-			 */
-			bsp_priv->clk_enabled = false;
-		}
+		ret = clk_bulk_prepare_enable(ARRAY_SIZE(clocks), clocks);
+		if (ret)
+			return ret;
 	}
 
+	if (bsp_priv->ops && bsp_priv->ops->set_clock_selection)
+		bsp_priv->ops->set_clock_selection(bsp_priv, bsp_priv->clock_input, enable);
+
+	if (enable) {
+		rockchip_csu_disable(bsp_priv->csu_aclk);
+		rockchip_csu_disable(bsp_priv->csu_pclk);
+		usleep_range(100, 200);
+	} else {
+		clk_bulk_disable_unprepare(ARRAY_SIZE(clocks), clocks);
+		rockchip_csu_enable(bsp_priv->csu_aclk);
+		rockchip_csu_enable(bsp_priv->csu_pclk);
+	}
+
+	bsp_priv->clk_enabled = enable;
 	return 0;
 }
 
