@@ -1255,6 +1255,24 @@ void mpp_devfreq_set_core_rate(struct mpp_dev *mpp, enum MPP_CLOCK_MODE mode)
 }
 #endif
 
+static struct reset_control *rkvdec2_get_niu_reset(struct mpp_dev *mpp,
+						       enum MPP_RESET_TYPE type,
+						       const char *name, const char *shared)
+{
+	struct device_node *np = mpp->dev->of_node;
+
+	/* Both CCU workers reset through firmware when SiP is available.
+	 * Their DT need not describe the legacy NIU lines. Still acquire
+	 * explicitly supplied resets for boards that use the CRU path.
+	 */
+	if (IS_REACHABLE(CONFIG_ROCKCHIP_SIP) && of_property_present(np, "rockchip,ccu") &&
+	    of_property_match_string(np, "reset-names", name) < 0 &&
+	    of_property_match_string(np, "reset-names", shared) < 0)
+		return NULL;
+
+	return mpp_reset_control_get(mpp, type, name);
+}
+
 static int rkvdec2_init(struct mpp_dev *mpp)
 {
 	int ret;
@@ -1296,12 +1314,8 @@ static int rkvdec2_init(struct mpp_dev *mpp)
 	dec->rst_h = mpp_reset_control_get(mpp, RST_TYPE_H, "video_h");
 	if (!dec->rst_h)
 		mpp_err("No hclk reset resource define\n");
-	dec->rst_niu_a = mpp_reset_control_get(mpp, RST_TYPE_NIU_A, "niu_a");
-	if (!dec->rst_niu_a)
-		mpp_err("No niu aclk reset resource define\n");
-	dec->rst_niu_h = mpp_reset_control_get(mpp, RST_TYPE_NIU_H, "niu_h");
-	if (!dec->rst_niu_h)
-		mpp_err("No niu hclk reset resource define\n");
+	dec->rst_niu_a = rkvdec2_get_niu_reset(mpp, RST_TYPE_NIU_A, "niu_a", "shared_niu_a");
+	dec->rst_niu_h = rkvdec2_get_niu_reset(mpp, RST_TYPE_NIU_H, "niu_h", "shared_niu_h");
 	dec->rst_core = mpp_reset_control_get(mpp, RST_TYPE_CORE, "video_core");
 	if (!dec->rst_core)
 		mpp_err("No core reset resource define\n");
