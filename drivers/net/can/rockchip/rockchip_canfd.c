@@ -190,6 +190,8 @@ enum {
 #define TX_FD_ENABLE		BIT(5)
 #define TX_FD_BRS_ENABLE	BIT(4)
 
+#define TSCC_COUNTER_ENABLE	BIT(0)
+
 #define FIFO_ENABLE		BIT(0)
 #define RX_FIFO_CNT0_SHIFT	4
 #define RX_FIFO_CNT0_MASK	(0x7 << RX_FIFO_CNT0_SHIFT)
@@ -234,6 +236,7 @@ struct rockchip_canfd {
 	u32 rx_fifo_mask;
 	bool txtorx;
 	u8 loopback_retries;
+	bool loopback_pending;
 	u32 tx_invalid[4];
 	struct delayed_work tx_err_work;
 	u32 delay_time_ms;
@@ -434,8 +437,12 @@ static int rockchip_canfd_start(struct net_device *ndev)
 	val |= MODE_FDOE;
 
 	/* Loopback Mode */
-	if (rcan->can.ctrlmode & CAN_CTRLMODE_LOOPBACK)
+	rcan->loopback_pending = false;
+	if (rcan->can.ctrlmode & CAN_CTRLMODE_LOOPBACK) {
 		val |= MODE_SELF_TEST | MODE_LBACK | MODE_SILENT | MODE_RXSTX;
+		if (rcan->mode <= ROCKCHIP_RK3568_CAN_MODE)
+			rockchip_canfd_write(rcan, CAN_TSCC, TSCC_COUNTER_ENABLE);
+	}
 
 	/* Listen-only mode */
 	if (rcan->can.ctrlmode & CAN_CTRLMODE_LISTENONLY)
@@ -619,6 +626,7 @@ static netdev_tx_t rockchip_canfd_start_xmit(struct sk_buff *skb,
 				     *(u32 *)(cf->data + i));
 
 	rcan->loopback_retries = 0;
+	rcan->loopback_pending = rockchip_canfd_classic_loopback(rcan);
 	can_put_echo_skb(skb, ndev, 0, 0);
 	rockchip_canfd_write(rcan, CAN_MODE,
 			     rockchip_canfd_read(rcan, CAN_MODE) | MODE_SPACE_RX);
@@ -630,7 +638,13 @@ static netdev_tx_t rockchip_canfd_start_xmit(struct sk_buff *skb,
 	return NETDEV_TX_OK;
 }
 
-static int rockchip_canfd_rx(struct net_device *ndev, bool *bad_eff)
+enum rockchip_loopback_result {
+	LOOPBACK_NO_FRAME,
+	LOOPBACK_RETRY,
+	LOOPBACK_RECEIVED,
+};
+
+static int rockchip_canfd_rx(struct net_device *ndev, enum rockchip_loopback_result *loopback)
 {
 	struct rockchip_canfd *rcan = netdev_priv(ndev);
 	struct net_device_stats *stats = &ndev->stats;
@@ -648,17 +662,28 @@ static int rockchip_canfd_rx(struct net_device *ndev, bool *bad_eff)
 		data[i] = rockchip_canfd_read(rcan, CAN_RXFRD);
 
 	if (rcan->mode <= ROCKCHIP_RK3568_CAN_MODE) {
-		/* may be an empty frame */
-		if (!dlc && !id_rockchip_canfd && !bad_eff)
-			return 1;
+		if (loopback) {
+			u32 txfic = rockchip_canfd_read(rcan, CAN_TXFIC);
+			u32 txid = rockchip_canfd_read(rcan, CAN_TXID);
 
-		/* On these controllers an extended transmission can lose its IDE bit.
-		 * In internal loopback the RX FIFO contains only our outstanding TX.
-		 */
-		if (bad_eff && !(dlc & FORMAT_MASK) &&
-		    (rockchip_canfd_read(rcan, CAN_TXFIC) & FORMAT_MASK) &&
-		    id_rockchip_canfd == (rockchip_canfd_read(rcan, CAN_TXID) & CAN_SFF_MASK)) {
-			*bad_eff = true;
+			/* Erratum 5: empty FIFO entries repeat the same word.
+			 * The running timestamp distinguishes ID 0, DLC 0.
+			 */
+			if (!rcan->loopback_pending || *loopback == LOOPBACK_RECEIVED ||
+			    (dlc == id_rockchip_canfd && dlc == ts))
+				return 1;
+			if ((dlc ^ txfic) & (DLC_MASK | RTR_MASK))
+				return 1;
+			/* Erratum 6: retry an extended frame transmitted as standard. */
+			if ((txfic & FORMAT_MASK) && !(dlc & FORMAT_MASK) &&
+			    id_rockchip_canfd == (txid & CAN_SFF_MASK)) {
+				*loopback = LOOPBACK_RETRY;
+				return 1;
+			}
+			if (((dlc ^ txfic) & FORMAT_MASK) || id_rockchip_canfd != txid)
+				return 1;
+			*loopback = LOOPBACK_RECEIVED;
+		} else if (!dlc && !id_rockchip_canfd) {
 			return 1;
 		}
 
@@ -842,7 +867,7 @@ static irqreturn_t rockchip_canfd_interrupt(int irq, void *dev_id)
 	isr = rockchip_canfd_read(rcan, CAN_INT);
 	if (rockchip_canfd_classic_loopback(rcan)) {
 		u32 done = isr & (TX_FINISH_INT | RX_FINISH_INT);
-		bool bad_eff = false;
+		enum rockchip_loopback_result result = LOOPBACK_NO_FRAME;
 
 		/* Complete from the received hardware frame. RX and TX interrupts
 		 * may arrive separately. Acknowledge before retrying or waking TX.
@@ -854,14 +879,18 @@ static irqreturn_t rockchip_canfd_interrupt(int irq, void *dev_id)
 				rcan->rx_fifo_shift;
 			if (quota) {
 				while (work_done < quota)
-					work_done += rockchip_canfd_rx(ndev, &bad_eff);
-				if (!bad_eff) {
+					work_done += rockchip_canfd_rx(ndev, &result);
+				if (result == LOOPBACK_NO_FRAME)
+					goto handle_errors;
+				if (result == LOOPBACK_RECEIVED) {
+					rcan->loopback_pending = false;
 					stats->tx_bytes += can_get_echo_skb(ndev, 0, NULL);
 					stats->tx_packets++;
 					netif_wake_queue(ndev);
 				} else if (++rcan->loopback_retries <= 3) {
 					rockchip_canfd_write(rcan, CAN_CMD, CAN_TX1_REQ);
 				} else {
+					rcan->loopback_pending = false;
 					can_free_echo_skb(ndev, 0, NULL);
 					stats->tx_errors++;
 					netif_wake_queue(ndev);
@@ -910,6 +939,7 @@ static irqreturn_t rockchip_canfd_interrupt(int irq, void *dev_id)
 		}
 	}
 
+handle_errors:
 	if (isr & err_int) {
 		/* error interrupt */
 		if (rockchip_canfd_err(ndev, isr))

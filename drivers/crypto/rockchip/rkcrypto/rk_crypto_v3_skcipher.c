@@ -457,6 +457,9 @@ static int rk_ablk_init_tfm(struct crypto_skcipher *tfm)
 			CRYPTO_MSG("Could not load fallback driver %s : %ld.\n",
 				   alg_name, PTR_ERR(ctx->fallback_tfm));
 			ctx->fallback_tfm = NULL;
+		} else {
+			crypto_skcipher_set_reqsize(tfm, sizeof(struct skcipher_request) +
+						    crypto_skcipher_reqsize(ctx->fallback_tfm));
 		}
 	}
 

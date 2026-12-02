@@ -209,7 +209,6 @@ struct rk_cipher_ctx {
 	/* for fallback */
 	bool				fallback_key_inited;
 	struct crypto_skcipher		*fallback_tfm;
-	struct skcipher_request		fallback_req;	// keep at the end
 	struct crypto_aead		*fallback_aead;
 };
 

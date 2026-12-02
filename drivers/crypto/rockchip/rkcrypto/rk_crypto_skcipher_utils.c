@@ -49,42 +49,16 @@ static bool is_no_multi_blocksize(uint32_t mode)
 
 int rk_cipher_fallback(struct skcipher_request *req, struct rk_cipher_ctx *ctx, bool encrypt)
 {
-	int ret;
+	struct skcipher_request *subreq = skcipher_request_ctx(req);
 
-	CRYPTO_MSG("use fallback tfm");
+	if (!ctx->fallback_tfm)
+		return -ENODEV;
 
-	if (!ctx->fallback_tfm) {
-		ret = -ENODEV;
-		CRYPTO_MSG("fallback_tfm is empty!\n");
-		goto exit;
-	}
+	skcipher_request_set_tfm(subreq, ctx->fallback_tfm);
+	skcipher_request_set_callback(subreq, req->base.flags, req->base.complete, req->base.data);
+	skcipher_request_set_crypt(subreq, req->src, req->dst, req->cryptlen, req->iv);
 
-	if (!ctx->fallback_key_inited) {
-		ret = crypto_skcipher_setkey(ctx->fallback_tfm,
-					     ctx->key, ctx->keylen);
-		if (ret) {
-			CRYPTO_MSG("fallback crypto_skcipher_setkey err = %d\n",
-				   ret);
-			goto exit;
-		}
-
-		ctx->fallback_key_inited = true;
-	}
-
-	skcipher_request_set_tfm(&ctx->fallback_req, ctx->fallback_tfm);
-	skcipher_request_set_callback(&ctx->fallback_req,
-				      req->base.flags,
-				      req->base.complete,
-				      req->base.data);
-
-	skcipher_request_set_crypt(&ctx->fallback_req, req->src,
-				   req->dst, req->cryptlen, req->iv);
-
-	ret = encrypt ? crypto_skcipher_encrypt(&ctx->fallback_req) :
-			crypto_skcipher_decrypt(&ctx->fallback_req);
-
-exit:
-	return ret;
+	return encrypt ? crypto_skcipher_encrypt(subreq) : crypto_skcipher_decrypt(subreq);
 }
 
 /* increment counter (128-bit int) by 1 */
@@ -249,9 +223,17 @@ int rk_cipher_setkey(struct crypto_skcipher *cipher, const u8 *key, unsigned int
 		goto exit;
 	}
 
+	if (ctx->fallback_tfm) {
+		crypto_skcipher_clear_flags(ctx->fallback_tfm, CRYPTO_TFM_REQ_MASK);
+		crypto_skcipher_set_flags(ctx->fallback_tfm,
+					  crypto_skcipher_get_flags(cipher) & CRYPTO_TFM_REQ_MASK);
+		ret = crypto_skcipher_setkey(ctx->fallback_tfm, key, keylen);
+		if (ret)
+			goto exit;
+	}
+
 	memcpy(ctx->key, key, keylen);
 	ctx->keylen = keylen;
-	ctx->fallback_key_inited = false;
 
 	ret = 0;
 exit:
